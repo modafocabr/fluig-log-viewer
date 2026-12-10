@@ -80,6 +80,9 @@
                 <configuration>
                     <!-- .properties de i18n ficam em ASCII com \uXXXX -->
                     <propertiesEncoding>ISO-8859-1</propertiesEncoding>
+                    <!-- Sempre recopiar: com a pasta no OneDrive, a copia em target pode ficar com data
+                         mais nova que o fonte e o Maven deixaria o .ftl antigo dentro do .war -->
+                    <overwrite>true</overwrite>
                 </configuration>
             </plugin>
         </plugins>
