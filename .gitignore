@@ -1,0 +1,21 @@
+# Build do Maven
+target/
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.metadata/
+
+# Windows e OneDrive
+Thumbs.db
+desktop.ini
+
+# Node
+node_modules/
+
+# Material de analise local (log real do servidor)
+arquivos para analise/

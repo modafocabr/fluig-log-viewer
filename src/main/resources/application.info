@@ -1,0 +1,20 @@
+application.type=widget
+application.code=log_viewer
+application.title=Log Viewer
+application.description=Leitura dos logs do servidor Fluig, restrita a administradores.
+application.category=Administração
+application.icon=icon.png
+application.renderer=freemarker
+developer.code=modafocabr
+developer.name=matheus.rocha
+# Obrigatorio: sem ele o Fluig recusa o deploy (WCMWidget.developerUrl must not be null)
+developer.url=http://www.fluig.com
+application.uiwidget=true
+application.mobileapp=false
+view.file=view.ftl
+edit.file=edit.ftl
+locale.file.base.name=log_viewer
+# false: o Fluig carrega tambem as classes Java do .war (o backend que le o log)
+simple.deploy=false
+application.resource.js.1=/resources/js/log_viewer.js
+application.resource.css.1=/resources/css/log_viewer.css
