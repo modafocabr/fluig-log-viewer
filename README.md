@@ -1,8 +1,21 @@
 # Log Viewer para Fluig
 
+[![build](https://github.com/modafocabr/fluig-log-viewer/actions/workflows/build.yml/badge.svg)](https://github.com/modafocabr/fluig-log-viewer/actions/workflows/build.yml)
+
 Widget do TOTVS Fluig para ler os logs do servidor pelo navegador, restrita a administradores.
 
 O Painel de Controle do Fluig baixa só o `server.log` do dia. Este projeto é um visualizador completo, no estilo do glogg, que vai numa página do Fluig como qualquer outra widget.
+
+![Log Viewer: log em cima, resultados da busca embaixo](docs/tela-clara.png)
+
+<details>
+<summary>Modo escuro</summary>
+
+![Log Viewer no modo escuro](docs/tela-escura.png)
+
+</details>
+
+Os prints usam um log fictício.
 
 ## Recursos
 
@@ -59,6 +72,10 @@ Em servidor compartilhado entre clientes diferentes, avalie isso antes de instal
 - Fluig 1.7 ou superior (Java 11). Testado no Fluig 2.0 (Voyager) em nuvem TOTVS.
 - Para compilar: JDK 11 ou superior e Maven 3.8 ou superior.
 
+## Baixar
+
+O `.war` pronto fica em [Releases](https://github.com/modafocabr/fluig-log-viewer/releases). Cada versão é compilada e testada pelo GitHub Actions.
+
 ## Compilar
 
 ```bash
@@ -71,7 +88,7 @@ O `.war` não sai do export do Fluig Studio porque o projeto tem código Java. O
 
 ## Instalar
 
-1. Painel de Controle > Central de Componentes > enviar `target/wcm_log_viewer.war`.
+1. Painel de Controle > Central de Componentes > enviar o `wcm_log_viewer.war` (baixado de Releases ou compilado).
 2. Esperar o deploy (um ou dois minutos).
 3. Criar uma página (de preferência visível só para administradores) e adicionar a widget **Log Viewer**, categoria **Administração**.
 4. Publicar a página e abrir logado como administrador.
@@ -124,6 +141,15 @@ node apoio/escapar_properties.js
 ```
 
 O script converte os acentos para `\uXXXX` (o Fluig lê `.properties` como ISO-8859-1) e regera o arquivo base a partir do `pt_BR`.
+
+## Limitações
+
+- Em cluster, a widget lê só o log do nó que atendeu a requisição.
+- Marcadores e destaques ficam no navegador de quem usa (não são compartilhados).
+
+## Licença
+
+[MIT](LICENSE).
 
 ## Autor
 
