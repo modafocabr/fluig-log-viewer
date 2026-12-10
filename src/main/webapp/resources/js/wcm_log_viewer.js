@@ -1,0 +1,1215 @@
+/*
+ * Log Viewer para Fluig (v0.2.0)
+ *
+ * Tela de leitura dos logs do servidor, no estilo do glogg: o log em cima, os
+ * resultados da busca embaixo, marcadores, destaques por cor e acompanhamento ao vivo.
+ *
+ * Toda leitura passa pela API da propria widget (/wcm_log_viewer/api), que confere
+ * a sessao e o papel admin no servidor a cada chamada. Esta tela so exibe.
+ * Texto vindo do servidor entra no DOM so por textContent.
+ *
+ * Este arquivo nao leva cifrao seguido de chave, nem colchete seguido de igual,
+ * porque o .js da widget pode passar pelo FreeMarker e quebrar.
+ */
+var LogViewer = SuperWidget.extend({
+
+    API: '/wcm_log_viewer/api/',
+    ALTURA_LINHA: 18,
+    LINHAS_POR_PAGINA: 500,
+    MAXIMO_PAGINAS_EM_CACHE: 40,
+    MAXIMO_RESULTADOS: 10000,
+    RESULTADOS_POR_PEDIDO: 500,
+    INTERVALO_ACOMPANHAR_MS: 3000,
+    ALTURA_MAXIMA_ROLAGEM: 6000000,
+    CHAVE_ARMAZENAMENTO: 'wcm_log_viewer.',
+    // Destaque com regex roda em cada linha desenhada: texto testado limitado e regra lenta desligada
+    TAMANHO_MAXIMO_DESTAQUE: 2000,
+    TEMPO_MAXIMO_DESTAQUE_MS: 50,
+
+    bindings: {
+        local: {},
+        global: {}
+    },
+
+    init: function () {
+        this.raiz = document.getElementById('wcmLogViewer_' + this.instanceId);
+        if (!this.raiz) {
+            return;
+        }
+        this.textos = this.ler_textos();
+        this.estado = {
+            arquivos: [],
+            arquivo: null,
+            total_linhas: 0,
+            paginas: new Map(),
+            pedidos: new Set(),
+            selecionada: -1,
+            marcadores: new Set(),
+            destaques: this.ler_armazenado('destaques', []),
+            busca: null,
+            resultados: [],
+            sequencia_busca: 0,
+            acompanhando: false,
+            temporizador: null,
+            rolagem_programada: false
+        };
+        this.destaques_desligados = this.recuperar_de_travamento();
+        this.destaques_compilados = this.compilar_destaques();
+
+        this.montar_listas();
+        this.ligar_eventos();
+        this.aplicar_altura_salva();
+        this.iniciar();
+        if (this.destaques_desligados) {
+            this.avisar(this.textos.destaques_desligados);
+        }
+    },
+
+    // Uma regex de destaque catastrofica trava a aba a cada abertura, antes de dar tempo de
+    // remover. A marca fica gravada ate a tela terminar de desenhar; se ela ainda estiver la
+    // na abertura seguinte, a anterior nao terminou e as regras com regex voltam desligadas.
+    recuperar_de_travamento: function () {
+        const travou = this.ler_armazenado('abrindo', false) === true;
+        let desligou = false;
+        if (travou) {
+            this.estado.destaques = this.estado.destaques.filter((regra) => !regra.regex);
+            this.gravar_armazenado('destaques', this.estado.destaques);
+            desligou = true;
+        }
+        this.gravar_armazenado('abrindo', true);
+        window.setTimeout(() => this.gravar_armazenado('abrindo', false), 5000);
+        return desligou;
+    },
+
+    avisar: function (mensagem) {
+        FLUIGC.toast({ title: '', message: mensagem, type: 'warning' });
+    },
+
+    // ------------------------------------------------------------------
+    // Inicio e API
+    // ------------------------------------------------------------------
+
+    iniciar: async function () {
+        this.mostrar_info(this.textos.carregando);
+        try {
+            await this.chamar('sessao');
+            this.elemento('conteudo').hidden = false;
+            this.lista_principal.atualizar();
+            this.lista_resultados.atualizar();
+            await this.carregar_arquivos();
+        } catch (erro) {
+            this.tratar_erro(erro);
+        }
+    },
+
+    chamar: async function (rota, parametros) {
+        const consulta = new URLSearchParams();
+        Object.keys(parametros || {}).forEach((chave) => {
+            const valor = parametros[chave];
+            if (valor !== undefined && valor !== null && valor !== '') {
+                consulta.append(chave, String(valor));
+            }
+        });
+        const endereco = this.API + rota + (consulta.toString() ? '?' + consulta.toString() : '');
+        const resposta = await fetch(endereco, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+        });
+        let corpo = null;
+        try {
+            corpo = await resposta.json();
+        } catch (erro) {
+            corpo = null;
+        }
+        if (!resposta.ok) {
+            throw {
+                status: resposta.status,
+                codigo: corpo && corpo.erro,
+                detalhe: corpo && corpo.detalhe
+            };
+        }
+        return corpo;
+    },
+
+    tratar_erro: function (erro) {
+        const status = erro && erro.status;
+        let mensagem = this.textos.erro_servidor;
+        if (status === 401) {
+            mensagem = this.textos.nao_autenticado;
+        } else if (status === 403) {
+            mensagem = this.textos.sem_permissao;
+        } else if (erro && erro.detalhe) {
+            mensagem = this.textos.erro_servidor + ' (' + erro.detalhe + ')';
+        }
+        if (status === 401 || status === 403) {
+            this.elemento('conteudo').hidden = true;
+            this.parar_acompanhamento();
+        }
+        const aviso = this.elemento('aviso');
+        aviso.textContent = mensagem;
+        aviso.hidden = false;
+    },
+
+    // ------------------------------------------------------------------
+    // Arquivos
+    // ------------------------------------------------------------------
+
+    carregar_arquivos: async function () {
+        const resposta = await this.chamar('arquivos');
+        this.estado.arquivos = Array.isArray(resposta.arquivos) ? resposta.arquivos : [];
+        this.montar_seletor();
+        const escolhido = this.estado.arquivo && this.estado.arquivos.some((item) => item.nome === this.estado.arquivo.nome)
+            ? this.estado.arquivo.nome
+            : this.arquivo_padrao();
+        if (escolhido) {
+            this.elemento('arquivo').value = escolhido;
+            await this.abrir_arquivo(escolhido);
+        } else {
+            this.mostrar_info('');
+        }
+    },
+
+    arquivo_padrao: function () {
+        const atual = this.estado.arquivos.find((item) => item.nome === 'server.log');
+        if (atual) {
+            return atual.nome;
+        }
+        return this.estado.arquivos.length ? this.estado.arquivos[0].nome : null;
+    },
+
+    montar_seletor: function () {
+        const seletor = this.elemento('arquivo');
+        const grupos = {
+            server: this.criar_grupo(this.textos.grupo_servidor),
+            outro: this.criar_grupo(this.textos.grupo_outros),
+            desempenho: this.criar_grupo(this.textos.grupo_desempenho)
+        };
+        const servidor = this.estado.arquivos.filter((item) => item.tipo === 'server');
+        servidor.sort((a, b) => {
+            if (a.atual !== b.atual) {
+                return a.atual ? -1 : 1;
+            }
+            return String(b.data || '').localeCompare(String(a.data || ''));
+        });
+        const outros = this.estado.arquivos.filter((item) => item.tipo !== 'server');
+        outros.sort((a, b) => a.nome.localeCompare(b.nome));
+
+        servidor.concat(outros).forEach((item) => {
+            const opcao = document.createElement('option');
+            opcao.value = item.nome;
+            opcao.textContent = this.rotulo_arquivo(item);
+            (grupos[item.tipo] || grupos.outro).appendChild(opcao);
+        });
+        const fragmento = document.createDocumentFragment();
+        [grupos.server, grupos.outro, grupos.desempenho].forEach((grupo) => {
+            if (grupo.children.length) {
+                fragmento.appendChild(grupo);
+            }
+        });
+        seletor.replaceChildren(fragmento);
+    },
+
+    criar_grupo: function (rotulo) {
+        const grupo = document.createElement('optgroup');
+        grupo.label = rotulo;
+        return grupo;
+    },
+
+    rotulo_arquivo: function (item) {
+        const tamanho = this.formatar_tamanho(item.bytes);
+        if (item.tipo === 'server') {
+            if (item.atual) {
+                return item.nome + ' (' + this.textos.hoje + ') · ' + tamanho;
+            }
+            return this.formatar_data(item.data) + ' · ' + tamanho;
+        }
+        return item.nome + ' · ' + tamanho;
+    },
+
+    abrir_arquivo: async function (nome) {
+        const item = this.estado.arquivos.find((arquivo) => arquivo.nome === nome);
+        if (!item) {
+            return;
+        }
+        this.parar_acompanhamento();
+        this.cancelar_busca();
+        this.estado.arquivo = item;
+        this.estado.total_linhas = 0;
+        this.estado.paginas.clear();
+        this.estado.pedidos.clear();
+        this.estado.selecionada = -1;
+        this.estado.resultados = [];
+        this.estado.busca = null;
+        this.estado.marcadores = new Set(this.ler_armazenado('marcadores.' + nome, []));
+        this.elemento('status-busca').textContent = '';
+        this.atualizar_marcadores();
+        this.lista_resultados.atualizar();
+        this.mostrar_info(this.textos.carregando);
+        this.atualizar_botao_acompanhar();
+
+        try {
+            const info = await this.chamar('info', { arquivo: nome, abrindo: 1 });
+            if (this.estado.arquivo !== item) {
+                return;
+            }
+            this.estado.total_linhas = info.total_linhas;
+            this.estado.info = info;
+            this.mostrar_info_arquivo();
+            this.lista_principal.atualizar();
+            this.lista_principal.ir_para(item.atual ? Math.max(0, info.total_linhas - 1) : 0, false);
+        } catch (erro) {
+            this.tratar_erro(erro);
+        }
+    },
+
+    mostrar_info_arquivo: function () {
+        const info = this.estado.info;
+        if (!info) {
+            return;
+        }
+        this.mostrar_info(this.formatar_numero(info.total_linhas) + ' ' + this.textos.linhas + ' · ' + this.formatar_tamanho(info.bytes));
+    },
+
+    mostrar_info: function (texto) {
+        this.elemento('info').textContent = texto || '';
+    },
+
+    // ------------------------------------------------------------------
+    // Paginas de linhas
+    // ------------------------------------------------------------------
+
+    linha: function (numero) {
+        const pagina = this.estado.paginas.get(Math.floor(numero / this.LINHAS_POR_PAGINA));
+        return pagina ? pagina[numero % this.LINHAS_POR_PAGINA] : undefined;
+    },
+
+    pedir_linhas: function (inicio, fim) {
+        const primeira = Math.floor(inicio / this.LINHAS_POR_PAGINA);
+        const ultima = Math.floor(Math.max(inicio, fim - 1) / this.LINHAS_POR_PAGINA);
+        for (let pagina = primeira; pagina <= ultima; pagina++) {
+            this.carregar_pagina(pagina);
+        }
+    },
+
+    carregar_pagina: async function (pagina) {
+        const estado = this.estado;
+        if (!estado.arquivo || estado.paginas.has(pagina) || estado.pedidos.has(pagina)) {
+            return;
+        }
+        const arquivo = estado.arquivo;
+        estado.pedidos.add(pagina);
+        try {
+            const resposta = await this.chamar('linhas', {
+                arquivo: arquivo.nome,
+                inicio: pagina * this.LINHAS_POR_PAGINA,
+                quantidade: this.LINHAS_POR_PAGINA
+            });
+            if (estado.arquivo !== arquivo) {
+                return;
+            }
+            estado.paginas.set(pagina, resposta.linhas || []);
+            while (estado.paginas.size > this.MAXIMO_PAGINAS_EM_CACHE) {
+                estado.paginas.delete(estado.paginas.keys().next().value);
+            }
+            if (resposta.total_linhas > estado.total_linhas) {
+                estado.total_linhas = resposta.total_linhas;
+            }
+            this.lista_principal.desenhar();
+        } catch (erro) {
+            this.tratar_erro(erro);
+        } finally {
+            estado.pedidos.delete(pagina);
+        }
+    },
+
+    // ------------------------------------------------------------------
+    // Listas virtuais (log e resultados)
+    // ------------------------------------------------------------------
+
+    montar_listas: function () {
+        const principal = this.elemento('rolagem-principal');
+        this.lista_principal = this.criar_lista_virtual({
+            rolagem: principal,
+            total: () => this.estado.total_linhas,
+            item: (numero) => this.linha(numero),
+            pedir: (inicio, fim) => this.pedir_linhas(inicio, fim),
+            desenhar: (item, numero) => this.desenhar_linha(item, numero)
+        });
+        const resultados = this.elemento('rolagem-resultados');
+        this.lista_resultados = this.criar_lista_virtual({
+            rolagem: resultados,
+            total: () => this.estado.resultados.length,
+            item: (indice) => this.estado.resultados[indice],
+            pedir: () => {},
+            desenhar: (item, indice) => this.desenhar_resultado(item, indice)
+        });
+    },
+
+    /**
+     * Lista que so desenha as linhas visiveis. Acima de ALTURA_MAXIMA_ROLAGEM a barra
+     * de rolagem passa a ser proporcional (o navegador nao aceita elementos tao altos).
+     */
+    criar_lista_virtual: function (opcoes) {
+        const altura = this.ALTURA_LINHA;
+        const maxima = this.ALTURA_MAXIMA_ROLAGEM;
+        const rolagem = opcoes.rolagem;
+        const espaco = rolagem.querySelector('[data-espaco]');
+        const janela = rolagem.querySelector('[data-janela]');
+        const lista = {
+            primeira: 0,
+            visiveis: function () {
+                return Math.max(1, Math.ceil(rolagem.clientHeight / altura));
+            },
+            escalada: function () {
+                return opcoes.total() * altura > maxima;
+            },
+            limite_rolagem: function () {
+                return Math.max(0, espaco.offsetHeight - rolagem.clientHeight);
+            },
+            atualizar: function () {
+                espaco.style.height = Math.min(opcoes.total() * altura, maxima) + 'px';
+                lista.desenhar();
+            },
+            calcular_primeira: function () {
+                const total = opcoes.total();
+                const visiveis = lista.visiveis();
+                if (!lista.escalada()) {
+                    return Math.min(Math.floor(rolagem.scrollTop / altura), Math.max(0, total - 1));
+                }
+                const fracao = lista.limite_rolagem() ? rolagem.scrollTop / lista.limite_rolagem() : 0;
+                return Math.round(fracao * Math.max(0, total - visiveis));
+            },
+            desenhar: function () {
+                const total = opcoes.total();
+                const primeira = total ? lista.calcular_primeira() : 0;
+                const ultima = Math.min(total, primeira + lista.visiveis() + 1);
+                lista.primeira = primeira;
+                janela.style.top = (lista.escalada() ? rolagem.scrollTop : primeira * altura) + 'px';
+                const fragmento = document.createDocumentFragment();
+                let faltando = false;
+                for (let numero = primeira; numero < ultima; numero++) {
+                    const item = opcoes.item(numero);
+                    if (item === undefined) {
+                        faltando = true;
+                    }
+                    fragmento.appendChild(opcoes.desenhar(item, numero));
+                }
+                janela.replaceChildren(fragmento);
+                if (faltando) {
+                    opcoes.pedir(primeira, ultima);
+                }
+            },
+            ir_para: function (numero, centralizar) {
+                const total = opcoes.total();
+                if (!total) {
+                    return;
+                }
+                const visiveis = lista.visiveis();
+                const alvo = centralizar ? Math.max(0, numero - Math.floor(visiveis / 2)) : numero;
+                if (!lista.escalada()) {
+                    rolagem.scrollTop = alvo * altura;
+                } else {
+                    const fracao = Math.min(1, alvo / Math.max(1, total - visiveis));
+                    rolagem.scrollTop = fracao * lista.limite_rolagem();
+                }
+                lista.desenhar();
+            },
+            garantir_visivel: function (numero) {
+                const visiveis = lista.visiveis();
+                if (numero < lista.primeira) {
+                    lista.ir_para(numero, false);
+                } else if (numero >= lista.primeira + visiveis - 1) {
+                    lista.ir_para(Math.max(0, numero - visiveis + 2), false);
+                } else {
+                    lista.desenhar();
+                }
+            },
+            no_fim: function () {
+                return rolagem.scrollTop >= lista.limite_rolagem() - altura;
+            }
+        };
+        let agendado = false;
+        rolagem.addEventListener('scroll', () => {
+            if (agendado) {
+                return;
+            }
+            agendado = true;
+            window.requestAnimationFrame(() => {
+                agendado = false;
+                lista.desenhar();
+            });
+        }, { passive: true });
+        return lista;
+    },
+
+    desenhar_linha: function (item, numero) {
+        const linha = document.createElement('div');
+        linha.className = 'lv-linha';
+        linha.dataset.linha = String(numero);
+        const numero_elemento = document.createElement('span');
+        numero_elemento.className = 'lv-numero';
+        numero_elemento.textContent = String(numero + 1);
+        const texto = document.createElement('span');
+        texto.className = 'lv-texto';
+        linha.appendChild(numero_elemento);
+        linha.appendChild(texto);
+
+        if (item === undefined) {
+            linha.classList.add('lv-carregando');
+            texto.textContent = '…';
+            return linha;
+        }
+        if (item.n) {
+            linha.classList.add('lv-nivel-' + item.n);
+        }
+        if (item.c) {
+            linha.classList.add('lv-continuacao');
+        }
+        const cor = this.cor_destaque(item.t);
+        if (cor) {
+            linha.classList.add('lv-cor-' + cor);
+        }
+        if (this.estado.marcadores.has(numero)) {
+            linha.classList.add('lv-marcada');
+        }
+        if (numero === this.estado.selecionada) {
+            linha.classList.add('lv-selecionada');
+        }
+        this.preencher_texto(texto, item.t);
+        return linha;
+    },
+
+    desenhar_resultado: function (item, indice) {
+        const linha = document.createElement('div');
+        linha.className = 'lv-linha lv-resultado';
+        if (!item) {
+            return linha;
+        }
+        linha.dataset.linha = String(item.l);
+        linha.dataset.indice = String(indice);
+        if (item.n) {
+            linha.classList.add('lv-nivel-' + item.n);
+        }
+        if (item.l === this.estado.selecionada) {
+            linha.classList.add('lv-selecionada');
+        }
+        if (this.estado.marcadores.has(item.l)) {
+            linha.classList.add('lv-marcada');
+        }
+        const numero_elemento = document.createElement('span');
+        numero_elemento.className = 'lv-numero';
+        numero_elemento.textContent = String(item.l + 1);
+        const texto = document.createElement('span');
+        texto.className = 'lv-texto';
+        this.preencher_texto(texto, item.t);
+        linha.appendChild(numero_elemento);
+        linha.appendChild(texto);
+        return linha;
+    },
+
+    /** Escreve o texto marcando os trechos que casam com a busca atual (so textContent). */
+    preencher_texto: function (elemento, texto) {
+        const padrao = this.estado.busca && this.estado.busca.padrao;
+        if (!padrao || !texto) {
+            elemento.textContent = texto || '';
+            return;
+        }
+        padrao.lastIndex = 0;
+        let posicao = 0;
+        let achado;
+        let voltas = 0;
+        while ((achado = padrao.exec(texto)) !== null && voltas < 200) {
+            voltas++;
+            if (achado[0].length === 0) {
+                padrao.lastIndex++;
+                continue;
+            }
+            if (achado.index > posicao) {
+                elemento.appendChild(document.createTextNode(texto.slice(posicao, achado.index)));
+            }
+            const marca = document.createElement('mark');
+            marca.className = 'lv-achado';
+            marca.textContent = achado[0];
+            elemento.appendChild(marca);
+            posicao = achado.index + achado[0].length;
+        }
+        if (posicao < texto.length) {
+            elemento.appendChild(document.createTextNode(texto.slice(posicao)));
+        }
+    },
+
+    // ------------------------------------------------------------------
+    // Selecao e navegacao
+    // ------------------------------------------------------------------
+
+    selecionar: function (numero, centralizar) {
+        const total = this.estado.total_linhas;
+        if (!total) {
+            return;
+        }
+        const alvo = Math.max(0, Math.min(total - 1, numero));
+        this.estado.selecionada = alvo;
+        if (centralizar) {
+            this.lista_principal.ir_para(alvo, true);
+        } else {
+            this.lista_principal.garantir_visivel(alvo);
+        }
+        this.lista_resultados.desenhar();
+    },
+
+    ir_para_linha_digitada: function () {
+        const campo = this.elemento('ir-linha');
+        const numero = parseInt(campo.value, 10);
+        if (isNaN(numero) || numero < 1 || numero > this.estado.total_linhas) {
+            FLUIGC.toast({ title: '', message: this.textos.linha_inexistente, type: 'warning' });
+            return;
+        }
+        this.selecionar(numero - 1, true);
+        this.elemento('rolagem-principal').focus();
+    },
+
+    tratar_teclado: function (evento) {
+        if (evento.ctrlKey || evento.metaKey || evento.altKey) {
+            return;
+        }
+        const visiveis = this.lista_principal.visiveis();
+        const atual = this.estado.selecionada < 0 ? this.lista_principal.primeira : this.estado.selecionada;
+        const acoes = {
+            'ArrowDown': () => this.selecionar(atual + 1, false),
+            'ArrowUp': () => this.selecionar(atual - 1, false),
+            'PageDown': () => this.selecionar(atual + visiveis - 1, false),
+            'PageUp': () => this.selecionar(atual - visiveis + 1, false),
+            'Home': () => this.selecionar(0, false),
+            'End': () => this.selecionar(this.estado.total_linhas - 1, false),
+            'm': () => this.alternar_marcador(atual),
+            ']': () => this.navegar_marcador(1),
+            '[': () => this.navegar_marcador(-1),
+            'n': () => this.navegar_resultado(1),
+            'N': () => this.navegar_resultado(-1),
+            'f': () => this.alternar_acompanhamento(),
+            'g': () => this.elemento('ir-linha').focus(),
+            '/': () => this.elemento('termo').focus()
+        };
+        const acao = acoes[evento.key];
+        if (acao) {
+            evento.preventDefault();
+            acao();
+        }
+    },
+
+    // ------------------------------------------------------------------
+    // Marcadores
+    // ------------------------------------------------------------------
+
+    alternar_marcador: function (numero) {
+        if (numero < 0 || numero >= this.estado.total_linhas) {
+            return;
+        }
+        if (this.estado.marcadores.has(numero)) {
+            this.estado.marcadores.delete(numero);
+        } else {
+            this.estado.marcadores.add(numero);
+        }
+        this.salvar_marcadores();
+        this.atualizar_marcadores();
+        this.lista_principal.desenhar();
+        this.lista_resultados.desenhar();
+    },
+
+    navegar_marcador: function (direcao) {
+        const ordenados = Array.from(this.estado.marcadores).sort((a, b) => a - b);
+        if (!ordenados.length) {
+            return;
+        }
+        const atual = this.estado.selecionada;
+        const proximo = direcao > 0
+            ? ordenados.find((numero) => numero > atual)
+            : ordenados.slice().reverse().find((numero) => numero < atual);
+        const alvo = proximo !== undefined ? proximo : (direcao > 0 ? ordenados[0] : ordenados[ordenados.length - 1]);
+        this.selecionar(alvo, true);
+    },
+
+    salvar_marcadores: function () {
+        if (this.estado.arquivo) {
+            this.gravar_armazenado('marcadores.' + this.estado.arquivo.nome, Array.from(this.estado.marcadores));
+        }
+    },
+
+    atualizar_marcadores: function () {
+        const ordenados = Array.from(this.estado.marcadores).sort((a, b) => a - b);
+        this.elemento('contador-marcadores').textContent = String(ordenados.length);
+        const lista = this.elemento('lista-marcadores');
+        const fragmento = document.createDocumentFragment();
+        if (!ordenados.length) {
+            const vazio = document.createElement('li');
+            vazio.className = 'lv-vazio';
+            vazio.textContent = this.textos.sem_marcadores;
+            fragmento.appendChild(vazio);
+        }
+        ordenados.forEach((numero) => {
+            const item = document.createElement('li');
+            const ir = document.createElement('button');
+            ir.type = 'button';
+            ir.className = 'btn btn-link btn-sm lv-ir-marcador';
+            ir.dataset.acao = 'ir_marcador';
+            ir.dataset.linha = String(numero);
+            const linha = this.linha(numero);
+            ir.textContent = this.textos.linha + ' ' + (numero + 1) + (linha ? ': ' + linha.t.slice(0, 120) : '');
+            const remover = document.createElement('button');
+            remover.type = 'button';
+            remover.className = 'btn btn-link btn-sm';
+            remover.dataset.acao = 'remover_marcador';
+            remover.dataset.linha = String(numero);
+            remover.setAttribute('aria-label', this.textos.remover + ' ' + (numero + 1));
+            remover.textContent = '×';
+            item.appendChild(ir);
+            item.appendChild(remover);
+            fragmento.appendChild(item);
+        });
+        lista.replaceChildren(fragmento);
+    },
+
+    // ------------------------------------------------------------------
+    // Destaques (linha inteira colorida quando casa com a regra)
+    // ------------------------------------------------------------------
+
+    compilar_destaques: function () {
+        return this.estado.destaques.map((regra) => {
+            try {
+                const fonte = regra.regex ? regra.texto : this.escapar_regex(regra.texto);
+                return { cor: regra.cor, padrao: new RegExp(fonte, 'i'), regex: regra.regex, origem: regra };
+            } catch (erro) {
+                return null;
+            }
+        }).filter((regra) => regra !== null);
+    },
+
+    cor_destaque: function (texto) {
+        if (!texto || !this.destaques_compilados.length) {
+            return null;
+        }
+        const trecho = texto.length > this.TAMANHO_MAXIMO_DESTAQUE ? texto.slice(0, this.TAMANHO_MAXIMO_DESTAQUE) : texto;
+        for (let i = 0; i < this.destaques_compilados.length; i++) {
+            const regra = this.destaques_compilados[i];
+            const inicio = performance.now();
+            const achou = regra.padrao.test(trecho);
+            if (regra.regex && performance.now() - inicio > this.TEMPO_MAXIMO_DESTAQUE_MS) {
+                this.desligar_destaque(regra.origem);
+                return null;
+            }
+            if (achou) {
+                return regra.cor;
+            }
+        }
+        return null;
+    },
+
+    desligar_destaque: function (origem) {
+        this.estado.destaques = this.estado.destaques.filter((regra) => regra !== origem);
+        this.gravar_armazenado('destaques', this.estado.destaques);
+        this.destaques_compilados = this.compilar_destaques();
+        this.avisar(this.textos.destaque_lento);
+        // Redesenha depois: esta chamada acontece no meio do desenho das linhas
+        window.setTimeout(() => this.destaques_alterados(), 0);
+    },
+
+    adicionar_destaque: function () {
+        const campo = this.elemento('destaque-texto');
+        const texto = campo.value.trim();
+        if (!texto) {
+            return;
+        }
+        const regex = this.elemento('destaque-regex').checked;
+        if (regex) {
+            try {
+                new RegExp(texto);
+            } catch (erro) {
+                FLUIGC.toast({ title: '', message: this.textos.regex_invalida, type: 'warning' });
+                return;
+            }
+        }
+        const cor = String(this.elemento('destaque-cor').value || '1');
+        this.estado.destaques.push({ texto: texto, regex: regex, cor: cor });
+        campo.value = '';
+        this.destaques_alterados();
+    },
+
+    remover_destaque: function (indice) {
+        this.estado.destaques.splice(indice, 1);
+        this.destaques_alterados();
+    },
+
+    destaques_alterados: function () {
+        this.gravar_armazenado('destaques', this.estado.destaques);
+        this.destaques_compilados = this.compilar_destaques();
+        this.atualizar_lista_destaques();
+        this.lista_principal.desenhar();
+    },
+
+    atualizar_lista_destaques: function () {
+        const lista = this.elemento('lista-destaques');
+        const fragmento = document.createDocumentFragment();
+        if (!this.estado.destaques.length) {
+            const vazio = document.createElement('li');
+            vazio.className = 'lv-vazio';
+            vazio.textContent = this.textos.sem_destaques;
+            fragmento.appendChild(vazio);
+        }
+        this.estado.destaques.forEach((regra, indice) => {
+            const item = document.createElement('li');
+            const amostra = document.createElement('span');
+            amostra.className = 'lv-amostra lv-cor-' + regra.cor;
+            amostra.setAttribute('aria-label', this.textos.cor + ' ' + regra.cor);
+            const texto = document.createElement('code');
+            texto.textContent = regra.texto + (regra.regex ? '  (regex)' : '');
+            const remover = document.createElement('button');
+            remover.type = 'button';
+            remover.className = 'btn btn-link btn-sm';
+            remover.dataset.acao = 'remover_destaque';
+            remover.dataset.indice = String(indice);
+            remover.setAttribute('aria-label', this.textos.remover);
+            remover.textContent = '×';
+            item.appendChild(amostra);
+            item.appendChild(texto);
+            item.appendChild(remover);
+            fragmento.appendChild(item);
+        });
+        lista.replaceChildren(fragmento);
+    },
+
+    // ------------------------------------------------------------------
+    // Busca
+    // ------------------------------------------------------------------
+
+    buscar: async function () {
+        if (!this.estado.arquivo) {
+            return;
+        }
+        this.cancelar_busca();
+        const termo = this.elemento('termo').value;
+        const regex = this.elemento('regex').checked;
+        const maiusculas = this.elemento('maiusculas').checked;
+        const niveis = Array.from(this.raiz.querySelectorAll('[data-nivel]:checked')).map((caixa) => caixa.value);
+        const parametros = {
+            arquivo: this.estado.arquivo.nome,
+            termo: termo,
+            regex: regex ? 1 : '',
+            maiusculas: maiusculas ? 1 : '',
+            niveis: niveis.join(','),
+            de: this.elemento('de').value,
+            ate: this.elemento('ate').value,
+            limite: this.RESULTADOS_POR_PEDIDO
+        };
+        const sequencia = ++this.estado.sequencia_busca;
+        this.estado.busca = { padrao: this.padrao_da_busca(termo, regex, maiusculas) };
+        this.estado.resultados = [];
+        this.lista_resultados.atualizar();
+        this.lista_principal.desenhar();
+        this.estado_busca(true);
+
+        let proxima = 0;
+        let varridas = 0;
+        let motivo = 'fim';
+        try {
+            while (proxima >= 0) {
+                parametros.inicio = proxima;
+                const resposta = await this.chamar('busca', parametros);
+                if (sequencia !== this.estado.sequencia_busca) {
+                    return;
+                }
+                Array.prototype.push.apply(this.estado.resultados, resposta.resultados || []);
+                varridas += resposta.linhas_varridas || 0;
+                proxima = resposta.proxima_linha;
+                this.lista_resultados.atualizar();
+                this.mostrar_progresso_busca(varridas, resposta.total_linhas);
+                if (this.estado.resultados.length >= this.MAXIMO_RESULTADOS) {
+                    this.estado.resultados.length = this.MAXIMO_RESULTADOS;
+                    motivo = 'limite';
+                    break;
+                }
+            }
+        } catch (erro) {
+            if (sequencia !== this.estado.sequencia_busca) {
+                return;
+            }
+            if (erro && erro.codigo === 'regex_invalida') {
+                this.elemento('status-busca').textContent = this.textos.regex_invalida + (erro.detalhe ? ': ' + erro.detalhe : '');
+            } else {
+                this.tratar_erro(erro);
+            }
+            this.estado_busca(false);
+            return;
+        }
+        if (sequencia !== this.estado.sequencia_busca) {
+            return;
+        }
+        this.estado_busca(false);
+        const quantidade = this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados;
+        this.elemento('status-busca').textContent = quantidade + ' · ' + (motivo === 'limite' ? this.textos.busca_limite : this.textos.busca_fim);
+    },
+
+    cancelar_busca: function () {
+        if (this.elemento('botao-buscar').disabled) {
+            this.estado.sequencia_busca++;
+            this.estado_busca(false);
+            this.elemento('status-busca').textContent = this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados + ' · ' + this.textos.busca_parada;
+        }
+    },
+
+    estado_busca: function (ativa) {
+        this.elemento('botao-buscar').disabled = ativa;
+        this.raiz.querySelector('[data-acao="parar_busca"]').disabled = !ativa;
+    },
+
+    mostrar_progresso_busca: function (varridas, total) {
+        const percentual = total ? Math.min(100, Math.round((varridas / total) * 100)) : 100;
+        this.elemento('status-busca').textContent = this.textos.buscando + ' ' + percentual + '% · '
+            + this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados;
+    },
+
+    /** Mesma busca no navegador, so para marcar o trecho achado. Regex invalida aqui so desliga a marca. */
+    padrao_da_busca: function (termo, regex, maiusculas) {
+        if (!termo) {
+            return null;
+        }
+        try {
+            return new RegExp(regex ? termo : this.escapar_regex(termo), maiusculas ? 'g' : 'gi');
+        } catch (erro) {
+            return null;
+        }
+    },
+
+    navegar_resultado: function (direcao) {
+        const resultados = this.estado.resultados;
+        if (!resultados.length) {
+            return;
+        }
+        const atual = this.estado.selecionada;
+        let indice = -1;
+        if (direcao > 0) {
+            indice = resultados.findIndex((item) => item.l > atual);
+            if (indice < 0) {
+                indice = 0;
+            }
+        } else {
+            for (let i = resultados.length - 1; i >= 0; i--) {
+                if (resultados[i].l < atual) {
+                    indice = i;
+                    break;
+                }
+            }
+            if (indice < 0) {
+                indice = resultados.length - 1;
+            }
+        }
+        this.selecionar(resultados[indice].l, true);
+        this.lista_resultados.garantir_visivel(indice);
+    },
+
+    // ------------------------------------------------------------------
+    // Acompanhar (follow) o log do dia
+    // ------------------------------------------------------------------
+
+    alternar_acompanhamento: function () {
+        if (this.estado.acompanhando) {
+            this.parar_acompanhamento();
+        } else {
+            this.iniciar_acompanhamento();
+        }
+    },
+
+    iniciar_acompanhamento: function () {
+        if (!this.estado.arquivo || !this.estado.arquivo.atual) {
+            return;
+        }
+        this.estado.acompanhando = true;
+        this.atualizar_botao_acompanhar();
+        this.ir_para_fim();
+        this.estado.temporizador = window.setInterval(() => this.verificar_crescimento(), this.INTERVALO_ACOMPANHAR_MS);
+    },
+
+    parar_acompanhamento: function () {
+        this.estado.acompanhando = false;
+        if (this.estado.temporizador) {
+            window.clearInterval(this.estado.temporizador);
+            this.estado.temporizador = null;
+        }
+        this.atualizar_botao_acompanhar();
+    },
+
+    atualizar_botao_acompanhar: function () {
+        const botao = this.raiz.querySelector('[data-acao="acompanhar"]');
+        const disponivel = !!(this.estado.arquivo && this.estado.arquivo.atual);
+        botao.disabled = !disponivel;
+        botao.setAttribute('aria-pressed', this.estado.acompanhando ? 'true' : 'false');
+        botao.classList.toggle('active', this.estado.acompanhando);
+    },
+
+    verificar_crescimento: async function () {
+        const arquivo = this.estado.arquivo;
+        if (!arquivo || document.hidden) {
+            return;
+        }
+        try {
+            const info = await this.chamar('info', { arquivo: arquivo.nome });
+            if (this.estado.arquivo !== arquivo || !this.estado.acompanhando) {
+                return;
+            }
+            const anterior = this.estado.total_linhas;
+            if (info.total_linhas !== anterior) {
+                // A ultima pagina pode ter ganhado linhas: pede de novo
+                this.estado.paginas.delete(Math.floor(Math.max(0, anterior - 1) / this.LINHAS_POR_PAGINA));
+                if (info.total_linhas < anterior) {
+                    this.estado.paginas.clear();
+                }
+                this.estado.total_linhas = info.total_linhas;
+                this.estado.info = info;
+                this.mostrar_info_arquivo();
+                this.lista_principal.atualizar();
+                this.ir_para_fim();
+            }
+        } catch (erro) {
+            this.parar_acompanhamento();
+            this.tratar_erro(erro);
+        }
+    },
+
+    ir_para_fim: function () {
+        this.estado.rolagem_programada = true;
+        this.lista_principal.ir_para(Math.max(0, this.estado.total_linhas - 1), false);
+        window.requestAnimationFrame(() => {
+            this.estado.rolagem_programada = false;
+        });
+    },
+
+    // ------------------------------------------------------------------
+    // Download
+    // ------------------------------------------------------------------
+
+    baixar: function () {
+        if (!this.estado.arquivo) {
+            return;
+        }
+        const consulta = new URLSearchParams({ arquivo: this.estado.arquivo.nome, zip: '1' });
+        const link = document.createElement('a');
+        link.href = this.API + 'download?' + consulta.toString();
+        link.download = this.estado.arquivo.nome + '.zip';
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+    },
+
+    // ------------------------------------------------------------------
+    // Eventos
+    // ------------------------------------------------------------------
+
+    ligar_eventos: function () {
+        this.raiz.addEventListener('click', (evento) => this.tratar_clique(evento));
+
+        this.elemento('arquivo').addEventListener('change', (evento) => this.abrir_arquivo(evento.target.value));
+
+        this.elemento('form-busca').addEventListener('submit', (evento) => {
+            evento.preventDefault();
+            this.buscar();
+        });
+        this.elemento('form-destaque').addEventListener('submit', (evento) => {
+            evento.preventDefault();
+            this.adicionar_destaque();
+        });
+        this.elemento('ir-linha').addEventListener('keydown', (evento) => {
+            if (evento.key === 'Enter') {
+                evento.preventDefault();
+                this.ir_para_linha_digitada();
+            }
+        });
+
+        const principal = this.elemento('rolagem-principal');
+        principal.addEventListener('keydown', (evento) => this.tratar_teclado(evento));
+        principal.addEventListener('scroll', () => {
+            if (this.estado.acompanhando && !this.estado.rolagem_programada && !this.lista_principal.no_fim()) {
+                this.parar_acompanhamento();
+            }
+        }, { passive: true });
+
+        this.elemento('rolagem-resultados').addEventListener('keydown', (evento) => {
+            if (evento.key === 'n' || evento.key === 'N') {
+                evento.preventDefault();
+                this.navegar_resultado(evento.key === 'n' ? 1 : -1);
+            }
+        });
+
+        this.ligar_divisor();
+
+        if (window.ResizeObserver) {
+            const observador = new ResizeObserver(() => {
+                this.lista_principal.atualizar();
+                this.lista_resultados.atualizar();
+            });
+            observador.observe(principal);
+            observador.observe(this.elemento('rolagem-resultados'));
+        }
+        this.atualizar_lista_destaques();
+    },
+
+    tratar_clique: function (evento) {
+        const alvo = evento.target;
+        const botao = alvo.closest('[data-acao]');
+        if (botao && this.raiz.contains(botao)) {
+            this.executar_acao(botao.dataset.acao, botao);
+            return;
+        }
+        const linha = alvo.closest('.lv-linha');
+        if (!linha || linha.dataset.linha === undefined) {
+            return;
+        }
+        const numero = parseInt(linha.dataset.linha, 10);
+        if (linha.classList.contains('lv-resultado')) {
+            this.selecionar(numero, true);
+            return;
+        }
+        if (alvo.closest('.lv-numero')) {
+            this.alternar_marcador(numero);
+        }
+        this.selecionar(numero, false);
+        this.elemento('rolagem-principal').focus({ preventScroll: true });
+    },
+
+    executar_acao: function (acao, botao) {
+        const acoes = {
+            atualizar_lista: () => this.carregar_arquivos().catch((erro) => this.tratar_erro(erro)),
+            acompanhar: () => this.alternar_acompanhamento(),
+            painel_marcadores: () => this.alternar_painel('marcadores', botao),
+            painel_destaques: () => this.alternar_painel('destaques', botao),
+            baixar: () => this.baixar(),
+            parar_busca: () => this.cancelar_busca(),
+            ir_marcador: () => this.selecionar(parseInt(botao.dataset.linha, 10), true),
+            remover_marcador: () => this.alternar_marcador(parseInt(botao.dataset.linha, 10)),
+            remover_destaque: () => this.remover_destaque(parseInt(botao.dataset.indice, 10))
+        };
+        if (acoes[acao]) {
+            acoes[acao]();
+        }
+    },
+
+    alternar_painel: function (nome, botao) {
+        const painel = this.raiz.querySelector('[data-painel="' + nome + '"]');
+        const abrir = painel.hidden;
+        this.raiz.querySelectorAll('[data-painel]').forEach((outro) => {
+            outro.hidden = true;
+        });
+        this.raiz.querySelectorAll('[data-acao^="painel_"]').forEach((outro) => {
+            outro.setAttribute('aria-expanded', 'false');
+        });
+        painel.hidden = !abrir;
+        botao.setAttribute('aria-expanded', abrir ? 'true' : 'false');
+        if (abrir && nome === 'marcadores') {
+            this.atualizar_marcadores();
+        }
+    },
+
+    ligar_divisor: function () {
+        const divisor = this.elemento('divisor');
+        const area = this.elemento('area-principal');
+        let inicio_y = 0;
+        let altura_inicial = 0;
+        const mover = (evento) => {
+            this.definir_altura(altura_inicial + (evento.clientY - inicio_y));
+        };
+        const soltar = () => {
+            document.removeEventListener('pointermove', mover);
+            document.removeEventListener('pointerup', soltar);
+            this.gravar_armazenado('altura', area.offsetHeight);
+        };
+        divisor.addEventListener('pointerdown', (evento) => {
+            evento.preventDefault();
+            inicio_y = evento.clientY;
+            altura_inicial = area.offsetHeight;
+            document.addEventListener('pointermove', mover);
+            document.addEventListener('pointerup', soltar);
+        });
+        divisor.addEventListener('keydown', (evento) => {
+            if (evento.key === 'ArrowUp' || evento.key === 'ArrowDown') {
+                evento.preventDefault();
+                this.definir_altura(area.offsetHeight + (evento.key === 'ArrowDown' ? 24 : -24));
+                this.gravar_armazenado('altura', area.offsetHeight);
+            }
+        });
+    },
+
+    definir_altura: function (altura) {
+        const maxima = Math.max(200, Math.round(window.innerHeight * 0.85));
+        const valor = Math.max(120, Math.min(maxima, Math.round(altura)));
+        this.elemento('area-principal').style.height = valor + 'px';
+    },
+
+    aplicar_altura_salva: function () {
+        const altura = Number(this.ler_armazenado('altura', 0));
+        if (altura > 0) {
+            this.definir_altura(altura);
+        }
+    },
+
+    // ------------------------------------------------------------------
+    // Apoio
+    // ------------------------------------------------------------------
+
+    elemento: function (marcador) {
+        return this.raiz.querySelector('[data-' + marcador + ']');
+    },
+
+    ler_textos: function () {
+        const bloco = document.getElementById('logViewerTextos_' + this.instanceId);
+        try {
+            return bloco ? JSON.parse(bloco.textContent) : {};
+        } catch (erro) {
+            return {};
+        }
+    },
+
+    ler_armazenado: function (chave, padrao) {
+        try {
+            const valor = window.localStorage.getItem(this.CHAVE_ARMAZENAMENTO + chave);
+            return valor === null ? padrao : JSON.parse(valor);
+        } catch (erro) {
+            return padrao;
+        }
+    },
+
+    gravar_armazenado: function (chave, valor) {
+        try {
+            window.localStorage.setItem(this.CHAVE_ARMAZENAMENTO + chave, JSON.stringify(valor));
+        } catch (erro) {
+            // Navegador sem armazenamento local: segue sem guardar
+        }
+    },
+
+    escapar_regex: function (texto) {
+        return String(texto).replace(/[.*+?^()|\\{}\]\[]/g, '\\' + '$&').replace(/\$/g, '\\x24');
+    },
+
+    formatar_numero: function (valor) {
+        return Number(valor || 0).toLocaleString();
+    },
+
+    formatar_tamanho: function (bytes) {
+        const unidades = ['B', 'KB', 'MB', 'GB'];
+        let tamanho = Number(bytes) || 0;
+        let indice = 0;
+        while (tamanho >= 1024 && indice < unidades.length - 1) {
+            tamanho = tamanho / 1024;
+            indice++;
+        }
+        return tamanho.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + unidades[indice];
+    },
+
+    formatar_data: function (texto) {
+        const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(texto || ''));
+        if (!partes) {
+            return String(texto || '');
+        }
+        const data = new Date(Number(partes[1]), Number(partes[2]) - 1, Number(partes[3]));
+        return data.toLocaleDateString(undefined, { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' });
+    }
+});

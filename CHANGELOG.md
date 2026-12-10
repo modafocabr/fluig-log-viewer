@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.0] - 2026-12-10
+
+### Adicionado
+- Visualizador completo no lugar da sonda: seletor com todos os arquivos da pasta de log, rolagem virtual, cores por nível, busca no servidor (texto, regex, maiúsculas, níveis, horário) com área de resultados, marcadores por arquivo, destaques por cor, acompanhar o fim do arquivo, ir para a linha, download em zip e atalhos de teclado.
+- API `/wcm_log_viewer/api/` com as rotas `sessao`, `arquivos`, `info`, `linhas`, `busca` e `download`, todas com checagem de sessão e papel admin.
+- Índice de linhas em cache, atualizado só no trecho novo quando o arquivo cresce.
+- Busca com prazo por regex e por chamada, e limite de resultados.
+- Auditoria no `server.log` de quem abriu ou baixou cada arquivo.
+- Cache de 60 s da checagem de sessão, pela assinatura do cookie.
+- Testes JUnit da pasta, do índice e da busca.
+
+### Alterado
+- Código da widget de `log_viewer` para `wcm_log_viewer` (o código antigo ficou preso na fila de deploy do Fluig depois da primeira tentativa que falhou).
+- A checagem local tenta `127.0.0.1:8080` primeiro.
+
+### Removido
+- Sonda (`/api/sonda`).
+
 ## [0.1.1] - 2026-12-10
 
 ### Corrigido

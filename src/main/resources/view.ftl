@@ -1,62 +1,146 @@
-<div id="logViewer_${instanceId}" class="fluig-style-guide super-widget wcm-widget-class log-viewer" data-params="LogViewer.instance()">
+<div id="wcmLogViewer_${instanceId}" class="fluig-style-guide super-widget wcm-widget-class wcm-log-viewer" data-params="LogViewer.instance()">
 
     <script type="application/json" id="logViewerTextos_${instanceId}">{
-        "executando": "${i18n.getTranslation('sonda.executando')?json_string}",
-        "copiado": "${i18n.getTranslation('sonda.copiado')?json_string}",
-        "erro_backend": "${i18n.getTranslation('sonda.erro_backend')?json_string}",
-        "nao_autenticado": "${i18n.getTranslation('sonda.nao_autenticado')?json_string}",
-        "sem_permissao": "${i18n.getTranslation('sonda.sem_permissao')?json_string}",
-        "ok": "${i18n.getTranslation('sonda.ok')?json_string}",
-        "sem_arquivos": "${i18n.getTranslation('sonda.sem_arquivos')?json_string}"
+        "carregando": "${i18n.getTranslation('lv.carregando')?json_string}",
+        "nao_autenticado": "${i18n.getTranslation('lv.nao_autenticado')?json_string}",
+        "sem_permissao": "${i18n.getTranslation('lv.sem_permissao')?json_string}",
+        "erro_servidor": "${i18n.getTranslation('lv.erro_servidor')?json_string}",
+        "regex_invalida": "${i18n.getTranslation('lv.regex_invalida')?json_string}",
+        "grupo_servidor": "${i18n.getTranslation('lv.grupo_servidor')?json_string}",
+        "grupo_outros": "${i18n.getTranslation('lv.grupo_outros')?json_string}",
+        "grupo_desempenho": "${i18n.getTranslation('lv.grupo_desempenho')?json_string}",
+        "hoje": "${i18n.getTranslation('lv.hoje')?json_string}",
+        "linhas": "${i18n.getTranslation('lv.linhas')?json_string}",
+        "resultados": "${i18n.getTranslation('lv.resultados')?json_string}",
+        "buscando": "${i18n.getTranslation('lv.buscando')?json_string}",
+        "busca_fim": "${i18n.getTranslation('lv.busca_fim')?json_string}",
+        "busca_parada": "${i18n.getTranslation('lv.busca_parada')?json_string}",
+        "busca_limite": "${i18n.getTranslation('lv.busca_limite')?json_string}",
+        "sem_marcadores": "${i18n.getTranslation('lv.sem_marcadores')?json_string}",
+        "sem_destaques": "${i18n.getTranslation('lv.sem_destaques')?json_string}",
+        "remover": "${i18n.getTranslation('lv.remover')?json_string}",
+        "linha": "${i18n.getTranslation('lv.linha')?json_string}",
+        "acompanhando": "${i18n.getTranslation('lv.acompanhando')?json_string}",
+        "linha_inexistente": "${i18n.getTranslation('lv.linha_inexistente')?json_string}",
+        "cor": "${i18n.getTranslation('lv.cor')?json_string}",
+        "destaque_lento": "${i18n.getTranslation('lv.destaque_lento')?json_string}",
+        "destaques_desligados": "${i18n.getTranslation('lv.destaques_desligados')?json_string}"
     }</script>
 
-    <div class="panel panel-default">
-        <div class="panel-heading">
-            <h3 class="panel-title">${i18n.getTranslation('sonda.titulo')}</h3>
-        </div>
-        <div class="panel-body">
-            <p>${i18n.getTranslation('sonda.descricao')}</p>
-            <p>
-                <button type="button" class="btn btn-primary" data-executar>${i18n.getTranslation('sonda.executar')}</button>
-                <button type="button" class="btn btn-default" data-copiar disabled>${i18n.getTranslation('sonda.copiar')}</button>
-            </p>
-            <div class="alert" role="status" data-resumo hidden></div>
-        </div>
-    </div>
+    <div class="alert alert-danger" role="alert" data-aviso hidden></div>
 
-    <div class="panel panel-default" data-secao-arquivos hidden>
-        <div class="panel-heading">
-            <h3 class="panel-title">${i18n.getTranslation('sonda.secao_arquivos')}</h3>
-        </div>
-        <div class="panel-body">
-            <table class="table table-condensed table-striped">
-                <thead>
-                    <tr>
-                        <th>${i18n.getTranslation('sonda.coluna_nome')}</th>
-                        <th>${i18n.getTranslation('sonda.coluna_tamanho')}</th>
-                        <th>${i18n.getTranslation('sonda.coluna_data')}</th>
-                    </tr>
-                </thead>
-                <tbody data-arquivos></tbody>
-            </table>
-        </div>
-    </div>
+    <div class="lv-conteudo" data-conteudo hidden>
 
-    <div class="panel panel-default" data-secao-linhas hidden>
-        <div class="panel-heading">
-            <h3 class="panel-title">${i18n.getTranslation('sonda.secao_linhas')}</h3>
-        </div>
-        <div class="panel-body">
-            <pre class="log-viewer-saida" data-linhas></pre>
-        </div>
-    </div>
+        <div class="lv-barra" role="toolbar" aria-label="${i18n.getTranslation('lv.barra')}">
+            <label class="sr-only" for="lvArquivo_${instanceId}">${i18n.getTranslation('lv.arquivo')}</label>
+            <select id="lvArquivo_${instanceId}" name="lvArquivo_${instanceId}" class="form-control input-sm lv-arquivo" data-arquivo></select>
+            <button type="button" class="btn btn-default btn-sm" data-acao="atualizar_lista" title="${i18n.getTranslation('lv.atualizar_lista')}">
+                <i class="flaticon flaticon-refresh icon-sm" aria-hidden="true"></i>
+                <span class="sr-only">${i18n.getTranslation('lv.atualizar_lista')}</span>
+            </button>
+            <span class="lv-info" data-info aria-live="polite"></span>
 
-    <div class="panel panel-default" data-secao-json hidden>
-        <div class="panel-heading">
-            <h3 class="panel-title">${i18n.getTranslation('sonda.secao_json')}</h3>
+            <span class="lv-separador" aria-hidden="true"></span>
+
+            <label class="sr-only" for="lvIrLinha_${instanceId}">${i18n.getTranslation('lv.ir_para_linha')}</label>
+            <input id="lvIrLinha_${instanceId}" name="lvIrLinha_${instanceId}" type="number" min="1" class="form-control input-sm lv-ir-linha" placeholder="${i18n.getTranslation('lv.ir_para_linha')}" data-ir-linha>
+
+            <button type="button" class="btn btn-default btn-sm" data-acao="acompanhar" aria-pressed="false" title="${i18n.getTranslation('lv.acompanhar_dica')}">
+                <i class="flaticon flaticon-play icon-sm" aria-hidden="true"></i>
+                ${i18n.getTranslation('lv.acompanhar')}
+            </button>
+            <button type="button" class="btn btn-default btn-sm" data-acao="painel_marcadores" aria-expanded="false" title="${i18n.getTranslation('lv.marcadores_dica')}">
+                <i class="flaticon flaticon-bookmark icon-sm" aria-hidden="true"></i>
+                ${i18n.getTranslation('lv.marcadores')}
+                <span class="badge" data-contador-marcadores>0</span>
+            </button>
+            <button type="button" class="btn btn-default btn-sm" data-acao="painel_destaques" aria-expanded="false">
+                ${i18n.getTranslation('lv.destaques')}
+            </button>
+            <button type="button" class="btn btn-default btn-sm" data-acao="baixar" title="${i18n.getTranslation('lv.baixar_dica')}">
+                <i class="flaticon flaticon-download icon-sm" aria-hidden="true"></i>
+                ${i18n.getTranslation('lv.baixar')}
+            </button>
         </div>
-        <div class="panel-body">
-            <pre class="log-viewer-saida" data-json></pre>
+
+        <div class="lv-painel" data-painel="marcadores" hidden>
+            <div class="lv-painel-titulo">${i18n.getTranslation('lv.marcadores')}</div>
+            <ul class="lv-lista-painel" data-lista-marcadores></ul>
+            <p class="lv-dica">${i18n.getTranslation('lv.marcadores_ajuda')}</p>
         </div>
+
+        <div class="lv-painel" data-painel="destaques" hidden>
+            <div class="lv-painel-titulo">${i18n.getTranslation('lv.destaques')}</div>
+            <ul class="lv-lista-painel" data-lista-destaques></ul>
+            <form class="lv-form-destaque" data-form-destaque>
+                <label class="sr-only" for="lvDestaqueTexto_${instanceId}">${i18n.getTranslation('lv.destaque_texto')}</label>
+                <input id="lvDestaqueTexto_${instanceId}" name="lvDestaqueTexto_${instanceId}" type="text" class="form-control input-sm" maxlength="200" placeholder="${i18n.getTranslation('lv.destaque_texto')}" data-destaque-texto required>
+                <label class="checkbox-inline">
+                    <input id="lvDestaqueRegex_${instanceId}" name="lvDestaqueRegex_${instanceId}" type="checkbox" data-destaque-regex> ${i18n.getTranslation('lv.regex')}
+                </label>
+                <label class="sr-only" for="lvDestaqueCor_${instanceId}">${i18n.getTranslation('lv.cor')}</label>
+                <select id="lvDestaqueCor_${instanceId}" name="lvDestaqueCor_${instanceId}" class="form-control input-sm lv-cor" data-destaque-cor>
+                    <option value="1">${i18n.getTranslation('lv.cor_azul')}</option>
+                    <option value="2">${i18n.getTranslation('lv.cor_verde')}</option>
+                    <option value="3">${i18n.getTranslation('lv.cor_amarela')}</option>
+                    <option value="4">${i18n.getTranslation('lv.cor_vermelha')}</option>
+                    <option value="5">${i18n.getTranslation('lv.cor_marca')}</option>
+                    <option value="6">${i18n.getTranslation('lv.cor_cinza')}</option>
+                </select>
+                <button type="submit" class="btn btn-primary btn-sm">${i18n.getTranslation('lv.adicionar')}</button>
+            </form>
+        </div>
+
+        <div class="lv-area" data-area-principal>
+            <div class="lv-rolagem" data-rolagem-principal tabindex="0" role="region" aria-label="${i18n.getTranslation('lv.area_log')}">
+                <div class="lv-espaco" data-espaco></div>
+                <div class="lv-janela" data-janela></div>
+            </div>
+        </div>
+
+        <div class="lv-divisor" data-divisor role="separator" aria-orientation="horizontal" tabindex="0" title="${i18n.getTranslation('lv.divisor')}"></div>
+
+        <div class="lv-busca">
+            <form class="lv-form-busca" data-form-busca role="search">
+                <label class="sr-only" for="lvTermo_${instanceId}">${i18n.getTranslation('lv.termo')}</label>
+                <input id="lvTermo_${instanceId}" name="lvTermo_${instanceId}" type="text" class="form-control input-sm lv-termo" maxlength="500" placeholder="${i18n.getTranslation('lv.termo')}" data-termo>
+                <label class="checkbox-inline">
+                    <input id="lvRegex_${instanceId}" name="lvRegex_${instanceId}" type="checkbox" data-regex> ${i18n.getTranslation('lv.regex')}
+                </label>
+                <label class="checkbox-inline">
+                    <input id="lvMaiusculas_${instanceId}" name="lvMaiusculas_${instanceId}" type="checkbox" data-maiusculas> ${i18n.getTranslation('lv.maiusculas')}
+                </label>
+                <span class="lv-separador" aria-hidden="true"></span>
+                <label class="checkbox-inline lv-nivel-opcao lv-nivel-ERROR">
+                    <input id="lvNivelErro_${instanceId}" name="lvNivelErro_${instanceId}" type="checkbox" value="ERROR" data-nivel> ERROR
+                </label>
+                <label class="checkbox-inline lv-nivel-opcao lv-nivel-WARN">
+                    <input id="lvNivelAviso_${instanceId}" name="lvNivelAviso_${instanceId}" type="checkbox" value="WARN" data-nivel> WARN
+                </label>
+                <label class="checkbox-inline lv-nivel-opcao">
+                    <input id="lvNivelInfo_${instanceId}" name="lvNivelInfo_${instanceId}" type="checkbox" value="INFO" data-nivel> INFO
+                </label>
+                <label class="checkbox-inline lv-nivel-opcao lv-nivel-DEBUG">
+                    <input id="lvNivelDebug_${instanceId}" name="lvNivelDebug_${instanceId}" type="checkbox" value="DEBUG" data-nivel> DEBUG
+                </label>
+                <span class="lv-separador" aria-hidden="true"></span>
+                <label for="lvDe_${instanceId}" class="lv-rotulo-hora">${i18n.getTranslation('lv.de')}</label>
+                <input id="lvDe_${instanceId}" name="lvDe_${instanceId}" type="time" class="form-control input-sm lv-hora" data-de>
+                <label for="lvAte_${instanceId}" class="lv-rotulo-hora">${i18n.getTranslation('lv.ate')}</label>
+                <input id="lvAte_${instanceId}" name="lvAte_${instanceId}" type="time" class="form-control input-sm lv-hora" data-ate>
+                <button type="submit" class="btn btn-primary btn-sm" data-botao-buscar>
+                    <i class="flaticon flaticon-search icon-sm" aria-hidden="true"></i>
+                    ${i18n.getTranslation('lv.buscar')}
+                </button>
+                <button type="button" class="btn btn-default btn-sm" data-acao="parar_busca" disabled>${i18n.getTranslation('lv.parar')}</button>
+                <span class="lv-status-busca" data-status-busca aria-live="polite"></span>
+            </form>
+            <div class="lv-rolagem lv-rolagem-resultados" data-rolagem-resultados tabindex="0" role="region" aria-label="${i18n.getTranslation('lv.area_resultados')}">
+                <div class="lv-espaco" data-espaco></div>
+                <div class="lv-janela" data-janela></div>
+            </div>
+        </div>
+
+        <p class="lv-dica lv-atalhos">${i18n.getTranslation('lv.atalhos')}</p>
     </div>
 </div>

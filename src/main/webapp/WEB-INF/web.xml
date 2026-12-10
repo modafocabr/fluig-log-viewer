@@ -5,12 +5,12 @@
          version="3.0">
 
     <servlet>
-        <servlet-name>sonda</servlet-name>
-        <servlet-class>log_viewer.SondaServlet</servlet-class>
+        <servlet-name>api</servlet-name>
+        <servlet-class>log_viewer.ApiServlet</servlet-class>
     </servlet>
     <servlet-mapping>
-        <servlet-name>sonda</servlet-name>
-        <url-pattern>/api/sonda</url-pattern>
+        <servlet-name>api</servlet-name>
+        <url-pattern>/api/*</url-pattern>
     </servlet-mapping>
 
     <session-config>

@@ -7,7 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const PASTA = path.join(__dirname, '..', 'src', 'main', 'resources');
-const CODIGO = 'log_viewer';
+const CODIGO = 'wcm_log_viewer';
 const IDIOMAS = ['pt_BR', 'en_US', 'es'];
 
 function escapar(texto) {

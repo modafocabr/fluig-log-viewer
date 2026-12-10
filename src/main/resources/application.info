@@ -1,5 +1,5 @@
 application.type=widget
-application.code=log_viewer
+application.code=wcm_log_viewer
 application.title=Log Viewer
 application.description=Leitura dos logs do servidor Fluig, restrita a administradores.
 application.category=Administração
@@ -13,8 +13,8 @@ application.uiwidget=true
 application.mobileapp=false
 view.file=view.ftl
 edit.file=edit.ftl
-locale.file.base.name=log_viewer
+locale.file.base.name=wcm_log_viewer
 # false: o Fluig carrega tambem as classes Java do .war (o backend que le o log)
 simple.deploy=false
-application.resource.js.1=/resources/js/log_viewer.js
-application.resource.css.1=/resources/css/log_viewer.css
+application.resource.js.1=/resources/js/wcm_log_viewer.js
+application.resource.css.1=/resources/css/wcm_log_viewer.css

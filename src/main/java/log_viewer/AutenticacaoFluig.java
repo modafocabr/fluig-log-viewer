@@ -13,7 +13,11 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -111,14 +115,52 @@ public final class AutenticacaoFluig {
         public List<String> tentativas = new ArrayList<>();
     }
 
+    /** Resultado guardado por 60 s, pela impressao (SHA-256) do cookie, nunca pelo cookie. */
+    private static final long VALIDADE_CACHE_MS = 60_000L;
+    private static final int MAXIMO_CACHE = 500;
+    private static final Map<String, Resultado> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Long> VALIDADES = new ConcurrentHashMap<>();
+
     public static Resultado verificar(HttpServletRequest requisicao) {
-        Resultado resultado = new Resultado();
         String cookies = requisicao.getHeader("Cookie");
         if (cookies == null || cookies.isEmpty()) {
+            Resultado resultado = new Resultado();
             resultado.tentativas.add("sem cookie de sessao na requisicao");
             return resultado;
         }
+        String chave = impressao(cookies);
+        Long validade = VALIDADES.get(chave);
+        Resultado guardado = CACHE.get(chave);
+        if (validade != null && guardado != null && validade > System.currentTimeMillis()) {
+            return guardado;
+        }
+        Resultado resultado = verificar_no_fluig(requisicao, cookies);
+        if (resultado.autenticado) {
+            if (CACHE.size() >= MAXIMO_CACHE) {
+                CACHE.clear();
+                VALIDADES.clear();
+            }
+            CACHE.put(chave, resultado);
+            VALIDADES.put(chave, System.currentTimeMillis() + VALIDADE_CACHE_MS);
+        }
+        return resultado;
+    }
 
+    private static String impressao(String texto) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(texto.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hexadecimal = new StringBuilder();
+            for (byte valor : hash) {
+                hexadecimal.append(String.format("%02x", valor));
+            }
+            return hexadecimal.toString();
+        } catch (NoSuchAlgorithmException erro) {
+            throw new IllegalStateException(erro);
+        }
+    }
+
+    private static Resultado verificar_no_fluig(HttpServletRequest requisicao, String cookies) {
+        Resultado resultado = new Resultado();
         for (String endereco_base : enderecos_locais(requisicao)) {
             JsonObject usuario = buscar_usuario_atual(endereco_base, cookies, resultado);
             if (usuario == null) {
@@ -140,9 +182,10 @@ public final class AutenticacaoFluig {
 
     /** So enderecos locais: o Host da requisicao nao e usado, para nao mandar o cookie a outro lugar. */
     private static Set<String> enderecos_locais(HttpServletRequest requisicao) {
+        // 8080 primeiro: no Fluig cloud a porta local da requisicao e 443 (HTTPS) e recusa HTTP
         Set<String> enderecos = new LinkedHashSet<>();
-        enderecos.add("http://127.0.0.1:" + requisicao.getLocalPort());
         enderecos.add("http://127.0.0.1:8080");
+        enderecos.add("http://127.0.0.1:" + requisicao.getLocalPort());
         return enderecos;
     }
 
