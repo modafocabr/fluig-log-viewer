@@ -1,5 +1,5 @@
 /*
- * Log Viewer para Fluig (v0.2.0)
+ * Log Viewer para Fluig (v0.3.0)
  *
  * Tela de leitura dos logs do servidor, no estilo do glogg: o log em cima, os
  * resultados da busca embaixo, marcadores, destaques por cor e acompanhamento ao vivo.
@@ -51,7 +51,9 @@ var LogViewer = SuperWidget.extend({
             sequencia_busca: 0,
             acompanhando: false,
             temporizador: null,
-            rolagem_programada: false
+            rolagem_programada: false,
+            resumo: null,
+            sequencia_resumo: 0
         };
         this.destaques_desligados = this.recuperar_de_travamento();
         this.destaques_compilados = this.compilar_destaques();
@@ -242,6 +244,7 @@ var LogViewer = SuperWidget.extend({
         this.estado.resultados = [];
         this.estado.busca = null;
         this.estado.marcadores = new Set(this.ler_armazenado('marcadores.' + nome, []));
+        this.limpar_resumo();
         this.elemento('status-busca').textContent = '';
         this.atualizar_marcadores();
         this.lista_resultados.atualizar();
@@ -258,6 +261,9 @@ var LogViewer = SuperWidget.extend({
             this.mostrar_info_arquivo();
             this.lista_principal.atualizar();
             this.lista_principal.ir_para(item.atual ? Math.max(0, info.total_linhas - 1) : 0, false);
+            if (!this.elemento('painel="resumo"').hidden) {
+                this.carregar_resumo();
+            }
         } catch (erro) {
             this.tratar_erro(erro);
         }
@@ -908,6 +914,231 @@ var LogViewer = SuperWidget.extend({
     },
 
     // ------------------------------------------------------------------
+    // Resumo: linha do tempo de ERROR/WARN e mensagens agrupadas
+    // ------------------------------------------------------------------
+
+    limpar_resumo: function () {
+        this.estado.sequencia_resumo++;
+        this.estado.resumo = null;
+        this.elemento('resumo-status').textContent = '';
+        this.elemento('linha-tempo-area').hidden = true;
+        this.elemento('tabela-grupos').hidden = true;
+        this.elemento('linha-tempo').replaceChildren();
+        this.elemento('grupos').replaceChildren();
+        this.esconder_dica_barra();
+    },
+
+    // O servidor responde em partes (prazo por pedido) e continua de onde parou
+    carregar_resumo: async function () {
+        if (!this.estado.arquivo) {
+            return;
+        }
+        const arquivo = this.estado.arquivo;
+        const sequencia = ++this.estado.sequencia_resumo;
+        const status = this.elemento('resumo-status');
+        status.textContent = this.textos.analisando;
+        try {
+            let resposta = null;
+            do {
+                resposta = await this.chamar('resumo', { arquivo: arquivo.nome });
+                if (sequencia !== this.estado.sequencia_resumo || this.estado.arquivo !== arquivo) {
+                    return;
+                }
+                const percentual = resposta.total_linhas
+                    ? Math.min(99, Math.floor(resposta.linhas_processadas * 100 / resposta.total_linhas))
+                    : 0;
+                status.textContent = this.textos.analisando + ' ' + percentual + '%';
+            } while (!resposta.completo);
+            this.estado.resumo = resposta;
+            this.desenhar_resumo();
+        } catch (erro) {
+            if (sequencia === this.estado.sequencia_resumo) {
+                status.textContent = '';
+                this.tratar_erro(erro);
+            }
+        }
+    },
+
+    desenhar_resumo: function () {
+        const resumo = this.estado.resumo;
+        const status = this.elemento('resumo-status');
+        if (!resumo.total_erros && !resumo.total_avisos) {
+            status.textContent = this.textos.sem_ocorrencias;
+            this.elemento('linha-tempo-area').hidden = true;
+            this.elemento('tabela-grupos').hidden = true;
+            return;
+        }
+        let texto = this.formatar_numero(resumo.total_erros) + ' ERROR · '
+            + this.formatar_numero(resumo.total_avisos) + ' WARN · '
+            + this.formatar_numero(resumo.quantidade_grupos) + ' ' + this.textos.grupos_rotulo;
+        if (resumo.entradas_fora_dos_grupos) {
+            texto += ' · ' + this.formatar_numero(resumo.entradas_fora_dos_grupos) + ' ' + this.textos.fora_dos_grupos;
+        }
+        status.textContent = texto;
+        this.desenhar_linha_do_tempo(resumo);
+        this.desenhar_grupos(resumo.grupos || []);
+    },
+
+    desenhar_linha_do_tempo: function (resumo) {
+        const area = this.elemento('linha-tempo-area');
+        const intervalos = resumo.linha_do_tempo || [];
+        const com_ocorrencia = intervalos.filter((item) => item.e + item.w > 0);
+        if (!com_ocorrencia.length) {
+            area.hidden = true;
+            return;
+        }
+        const minutos = resumo.minutos_por_intervalo || 10;
+        const quantidade = Math.round(24 * 60 / minutos);
+        const maximo = Math.max.apply(null, com_ocorrencia.map((item) => item.e + item.w));
+        const por_indice = new Map(intervalos.map((item) => [item.i, item]));
+        const fragmento = document.createDocumentFragment();
+
+        for (let i = 0; i < quantidade; i++) {
+            const item = por_indice.get(i);
+            const total = item ? item.e + item.w : 0;
+            if (!total) {
+                const vazio = document.createElement('span');
+                vazio.className = 'lv-intervalo';
+                fragmento.appendChild(vazio);
+                continue;
+            }
+            const barra = document.createElement('button');
+            barra.type = 'button';
+            barra.className = 'lv-intervalo lv-intervalo-barra';
+            barra.dataset.acao = 'ir_linha';
+            barra.dataset.linha = String(item.l);
+            const rotulo = this.formatar_minuto(i * minutos) + ' - ' + this.formatar_minuto((i + 1) * minutos)
+                + ': ' + this.formatar_numero(item.e) + ' ERROR, ' + this.formatar_numero(item.w) + ' WARN';
+            barra.setAttribute('aria-label', rotulo);
+            barra.dataset.dica = rotulo;
+            // Altura proporcional ao total; a pilha fica com o erro na base
+            const pilha = document.createElement('span');
+            pilha.className = 'lv-pilha';
+            pilha.style.height = Math.max(4, Math.round(total * 100 / maximo)) + '%';
+            if (item.e) {
+                const erro = document.createElement('span');
+                erro.className = 'lv-segmento lv-serie-erro';
+                erro.style.flexGrow = String(item.e);
+                pilha.appendChild(erro);
+            }
+            if (item.w) {
+                const aviso = document.createElement('span');
+                aviso.className = 'lv-segmento lv-serie-aviso';
+                aviso.style.flexGrow = String(item.w);
+                pilha.appendChild(aviso);
+            }
+            barra.appendChild(pilha);
+            fragmento.appendChild(barra);
+        }
+        this.elemento('linha-tempo').replaceChildren(fragmento);
+
+        const eixo = document.createDocumentFragment();
+        for (let hora = 0; hora < 24; hora += 3) {
+            const marca = document.createElement('span');
+            marca.className = 'lv-eixo-marca';
+            marca.style.left = (hora * 60 / (24 * 60) * 100) + '%';
+            marca.textContent = this.formatar_minuto(hora * 60);
+            eixo.appendChild(marca);
+        }
+        this.elemento('eixo').replaceChildren(eixo);
+        area.hidden = false;
+    },
+
+    desenhar_grupos: function (grupos) {
+        const fragmento = document.createDocumentFragment();
+        grupos.forEach((grupo, indice) => {
+            const linha = document.createElement('tr');
+
+            const nivel = document.createElement('td');
+            const selo = document.createElement('span');
+            selo.className = 'label ' + (grupo.nivel === 'ERROR' ? 'label-danger' : 'label-warning');
+            selo.textContent = grupo.nivel;
+            nivel.appendChild(selo);
+
+            const total = document.createElement('td');
+            total.className = 'lv-coluna-numero';
+            total.textContent = this.formatar_numero(grupo.total);
+
+            const mensagem = document.createElement('td');
+            mensagem.className = 'lv-coluna-mensagem';
+            const botao = document.createElement('button');
+            botao.type = 'button';
+            botao.className = 'btn btn-link btn-sm lv-mensagem-grupo';
+            botao.dataset.acao = 'buscar_grupo';
+            botao.dataset.indice = String(indice);
+            botao.title = this.textos.buscar_ocorrencias;
+            const categoria = document.createElement('span');
+            categoria.className = 'lv-categoria';
+            categoria.textContent = '[' + grupo.categoria + '] ';
+            botao.appendChild(categoria);
+            botao.appendChild(document.createTextNode(grupo.mensagem));
+            mensagem.appendChild(botao);
+
+            linha.appendChild(nivel);
+            linha.appendChild(total);
+            linha.appendChild(mensagem);
+            linha.appendChild(this.celula_hora(grupo.primeiro_minuto, grupo.primeira_linha, this.textos.ir_primeira));
+            linha.appendChild(this.celula_hora(grupo.ultimo_minuto, grupo.ultima_linha, this.textos.ir_ultima));
+            fragmento.appendChild(linha);
+        });
+        this.elemento('grupos').replaceChildren(fragmento);
+        this.elemento('tabela-grupos').hidden = !grupos.length;
+    },
+
+    celula_hora: function (minuto, linha, dica) {
+        const celula = document.createElement('td');
+        const botao = document.createElement('button');
+        botao.type = 'button';
+        botao.className = 'btn btn-link btn-sm';
+        botao.dataset.acao = 'ir_linha';
+        botao.dataset.linha = String(linha);
+        botao.title = dica + ' (' + this.textos.linha + ' ' + (linha + 1) + ')';
+        botao.textContent = minuto >= 0 ? this.formatar_minuto(minuto) : String(linha + 1);
+        celula.appendChild(botao);
+        return celula;
+    },
+
+    // Busca comum (sem regex), diferenciando maiusculas, so no nivel do grupo
+    buscar_grupo: function (indice) {
+        const grupo = this.estado.resumo && this.estado.resumo.grupos[indice];
+        if (!grupo) {
+            return;
+        }
+        this.elemento('termo').value = grupo.chave_busca;
+        this.elemento('regex').checked = false;
+        this.elemento('maiusculas').checked = true;
+        this.raiz.querySelectorAll('[data-nivel]').forEach((caixa) => {
+            caixa.checked = caixa.value === grupo.nivel;
+        });
+        this.elemento('de').value = '';
+        this.elemento('ate').value = '';
+        this.buscar();
+    },
+
+    mostrar_dica_barra: function (barra) {
+        const dica = this.elemento('dica-barra');
+        const area = this.elemento('linha-tempo-area');
+        dica.textContent = barra.dataset.dica;
+        dica.hidden = false;
+        const caixa_area = area.getBoundingClientRect();
+        const caixa_barra = barra.getBoundingClientRect();
+        const centro = caixa_barra.left + caixa_barra.width / 2 - caixa_area.left;
+        const largura = dica.offsetWidth;
+        const esquerda = Math.max(0, Math.min(caixa_area.width - largura, centro - largura / 2));
+        dica.style.left = esquerda + 'px';
+    },
+
+    esconder_dica_barra: function () {
+        this.elemento('dica-barra').hidden = true;
+    },
+
+    formatar_minuto: function (minuto) {
+        const hora = Math.floor(minuto / 60) % 24;
+        const resto = minuto % 60;
+        return (minuto >= 24 * 60 ? '24' : String(hora).padStart(2, '0')) + ':' + String(resto).padStart(2, '0');
+    },
+
+    // ------------------------------------------------------------------
     // Acompanhar (follow) o log do dia
     // ------------------------------------------------------------------
 
@@ -1010,6 +1241,18 @@ var LogViewer = SuperWidget.extend({
 
         this.elemento('arquivo').addEventListener('change', (evento) => this.abrir_arquivo(evento.target.value));
 
+        const linha_tempo = this.elemento('linha-tempo');
+        const ao_entrar = (evento) => {
+            const barra = evento.target.closest('.lv-intervalo-barra');
+            if (barra) {
+                this.mostrar_dica_barra(barra);
+            }
+        };
+        linha_tempo.addEventListener('pointerover', ao_entrar);
+        linha_tempo.addEventListener('focusin', ao_entrar);
+        linha_tempo.addEventListener('pointerleave', () => this.esconder_dica_barra());
+        linha_tempo.addEventListener('focusout', () => this.esconder_dica_barra());
+
         this.elemento('form-busca').addEventListener('submit', (evento) => {
             evento.preventDefault();
             this.buscar();
@@ -1082,6 +1325,10 @@ var LogViewer = SuperWidget.extend({
             acompanhar: () => this.alternar_acompanhamento(),
             painel_marcadores: () => this.alternar_painel('marcadores', botao),
             painel_destaques: () => this.alternar_painel('destaques', botao),
+            painel_resumo: () => this.alternar_painel('resumo', botao),
+            atualizar_resumo: () => this.carregar_resumo(),
+            buscar_grupo: () => this.buscar_grupo(parseInt(botao.dataset.indice, 10)),
+            ir_linha: () => this.selecionar(parseInt(botao.dataset.linha, 10), true),
             baixar: () => this.baixar(),
             parar_busca: () => this.cancelar_busca(),
             ir_marcador: () => this.selecionar(parseInt(botao.dataset.linha, 10), true),
@@ -1106,6 +1353,9 @@ var LogViewer = SuperWidget.extend({
         botao.setAttribute('aria-expanded', abrir ? 'true' : 'false');
         if (abrir && nome === 'marcadores') {
             this.atualizar_marcadores();
+        }
+        if (abrir && nome === 'resumo' && !this.estado.resumo) {
+            this.carregar_resumo();
         }
     },
 

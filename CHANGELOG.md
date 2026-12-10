@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-10
+
+### Adicionado
+- Resumo do arquivo (botão **Resumo**): linha do tempo de ERROR e WARN a cada 10 minutos e tabela com as mensagens agrupadas (nível, categoria e mensagem sem números e ids), com total, primeira e última ocorrência.
+- Clique numa barra vai ao horário; clique numa mensagem busca todas as ocorrências; clique na hora vai à primeira ou à última.
+- Rota `resumo` na API. A análise é incremental e fica em cache: no `server.log` atual, cada pedido lê só o trecho novo. Arquivo grande é analisado em partes (prazo por pedido).
+
 ## [0.2.0] - 2026-12-10
 
 ### Adicionado

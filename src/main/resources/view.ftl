@@ -24,7 +24,14 @@
         "linha_inexistente": "${i18n.getTranslation('lv.linha_inexistente')?json_string}",
         "cor": "${i18n.getTranslation('lv.cor')?json_string}",
         "destaque_lento": "${i18n.getTranslation('lv.destaque_lento')?json_string}",
-        "destaques_desligados": "${i18n.getTranslation('lv.destaques_desligados')?json_string}"
+        "destaques_desligados": "${i18n.getTranslation('lv.destaques_desligados')?json_string}",
+        "analisando": "${i18n.getTranslation('lv.analisando')?json_string}",
+        "grupos_rotulo": "${i18n.getTranslation('lv.grupos_rotulo')?json_string}",
+        "fora_dos_grupos": "${i18n.getTranslation('lv.fora_dos_grupos')?json_string}",
+        "sem_ocorrencias": "${i18n.getTranslation('lv.sem_ocorrencias')?json_string}",
+        "buscar_ocorrencias": "${i18n.getTranslation('lv.buscar_ocorrencias')?json_string}",
+        "ir_primeira": "${i18n.getTranslation('lv.ir_primeira')?json_string}",
+        "ir_ultima": "${i18n.getTranslation('lv.ir_ultima')?json_string}"
     }</script>
 
     <div class="alert alert-danger" role="alert" data-aviso hidden></div>
@@ -56,6 +63,10 @@
             </button>
             <button type="button" class="btn btn-default btn-sm" data-acao="painel_destaques" aria-expanded="false">
                 ${i18n.getTranslation('lv.destaques')}
+            </button>
+            <button type="button" class="btn btn-default btn-sm" data-acao="painel_resumo" aria-expanded="false" title="${i18n.getTranslation('lv.resumo_dica')}">
+                <i class="flaticon flaticon-bar-chart-time icon-sm" aria-hidden="true"></i>
+                ${i18n.getTranslation('lv.resumo')}
             </button>
             <button type="button" class="btn btn-default btn-sm" data-acao="baixar" title="${i18n.getTranslation('lv.baixar_dica')}">
                 <i class="flaticon flaticon-download icon-sm" aria-hidden="true"></i>
@@ -89,6 +100,45 @@
                 </select>
                 <button type="submit" class="btn btn-primary btn-sm">${i18n.getTranslation('lv.adicionar')}</button>
             </form>
+        </div>
+
+        <div class="lv-painel lv-painel-resumo" data-painel="resumo" hidden>
+            <div class="lv-painel-cabecalho">
+                <span class="lv-painel-titulo">${i18n.getTranslation('lv.resumo')}</span>
+                <span class="lv-dica" data-resumo-status aria-live="polite"></span>
+                <button type="button" class="btn btn-link btn-sm" data-acao="atualizar_resumo">
+                    <i class="flaticon flaticon-refresh icon-sm" aria-hidden="true"></i>
+                    ${i18n.getTranslation('lv.atualizar_resumo')}
+                </button>
+            </div>
+
+            <figure class="lv-linha-tempo-area" data-linha-tempo-area hidden>
+                <figcaption class="lv-legenda">
+                    <span class="lv-legenda-titulo">${i18n.getTranslation('lv.linha_tempo')}</span>
+                    <span class="lv-legenda-item"><span class="lv-amostra-serie lv-serie-erro" aria-hidden="true"></span>ERROR</span>
+                    <span class="lv-legenda-item"><span class="lv-amostra-serie lv-serie-aviso" aria-hidden="true"></span>WARN</span>
+                </figcaption>
+                <div class="lv-linha-tempo" data-linha-tempo role="group" aria-label="${i18n.getTranslation('lv.linha_tempo')}"></div>
+                <div class="lv-eixo" data-eixo aria-hidden="true"></div>
+                <div class="lv-dica-barra" data-dica-barra role="tooltip" hidden></div>
+            </figure>
+
+            <div class="lv-tabela-grupos" data-tabela-grupos hidden>
+                <table class="table table-condensed table-hover">
+                    <caption class="sr-only">${i18n.getTranslation('lv.grupos')}</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">${i18n.getTranslation('lv.nivel')}</th>
+                            <th scope="col" class="lv-coluna-numero">${i18n.getTranslation('lv.ocorrencias')}</th>
+                            <th scope="col">${i18n.getTranslation('lv.mensagem')}</th>
+                            <th scope="col">${i18n.getTranslation('lv.primeira')}</th>
+                            <th scope="col">${i18n.getTranslation('lv.ultima')}</th>
+                        </tr>
+                    </thead>
+                    <tbody data-grupos></tbody>
+                </table>
+            </div>
+            <p class="lv-dica">${i18n.getTranslation('lv.resumo_ajuda')}</p>
         </div>
 
         <div class="lv-area" data-area-principal>

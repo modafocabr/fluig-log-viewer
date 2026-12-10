@@ -15,6 +15,8 @@ O Painel de Controle do Fluig baixa só o `server.log` do dia. Este projeto é u
 
 </details>
 
+![Resumo: linha do tempo e mensagens agrupadas](docs/tela-resumo.png)
+
 Os prints usam um log fictício.
 
 ## Recursos
@@ -22,6 +24,7 @@ Os prints usam um log fictício.
 - **Todos os arquivos da pasta de log**: o `server.log` atual, os dias anteriores (`server.log.AAAA-MM-DD`), os outros logs e os CSV de desempenho, agrupados no seletor.
 - **Leitura de arquivo grande sem travar**: o servidor indexa as linhas e entrega por páginas; a tela desenha só as linhas visíveis (rolagem virtual). Um `server.log` de 180 MB abre normalmente.
 - **Cores por nível** (ERROR, WARN, DEBUG/TRACE). Linhas de continuação (stack trace, SQL) herdam o nível da entrada.
+- **Resumo de erros**: ERROR e WARN do arquivo numa linha do tempo (a cada 10 minutos) e agrupados pela mensagem, com números e ids ignorados. Mostra quantas vezes cada um aconteceu e a primeira e a última vez. Clique na barra leva ao horário; clique na mensagem busca todas as ocorrências.
 - **Busca no servidor**: texto ou regex, diferenciando maiúsculas ou não, filtro por nível e por horário (de/até). Resultados numa segunda área, como no glogg, com o trecho achado marcado. Clique leva à linha.
 - **Marcadores**: clique no número da linha ou tecla `M`. Ficam salvos por arquivo no navegador.
 - **Destaques**: regras de texto ou regex que pintam a linha inteira em uma de seis cores. Valem para todos os arquivos.
@@ -104,6 +107,7 @@ Tudo sob `/wcm_log_viewer/api/`, só `GET`, sempre com a checagem de sessão e a
 | `info` | `arquivo` | total de linhas e tamanho |
 | `linhas` | `arquivo`, `inicio`, `quantidade` (até 2000) | linhas com nível |
 | `busca` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate`, `inicio`, `limite` | resultados e onde continuar |
+| `resumo` | `arquivo` | ERROR/WARN por intervalo e mensagens agrupadas (`completo: false` enquanto ainda analisa; chamar de novo) |
 | `download` | `arquivo`, `zip` | o arquivo |
 
 ## Estrutura
@@ -121,7 +125,8 @@ log-viewer/
     │   │   ├── PastaLog.java            lista e resolve os arquivos de log
     │   │   ├── IndiceLinhas.java        índice das linhas (incremental)
     │   │   ├── FormatoLog.java          cabeçalho, nível e horário da linha
-    │   │   └── BuscaLog.java            busca com prazo
+    │   │   ├── BuscaLog.java            busca com prazo
+│   │   └── ResumoLog.java           linha do tempo e erros agrupados (incremental)
     │   ├── resources/
     │   │   ├── application.info
     │   │   ├── view.ftl / edit.ftl

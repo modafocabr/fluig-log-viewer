@@ -40,6 +40,8 @@ public class ApiServlet extends HttpServlet {
     private static final Logger LOG = Logger.getLogger("log_viewer");
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
     private static final int MAXIMO_LINHAS_POR_PEDIDO = 2000;
+    private static final int MAXIMO_GRUPOS_RESUMO = 300;
+    private static final long PRAZO_RESUMO_MS = 15000;
     private static final Set<String> NIVEIS_VALIDOS = Set.of("ERROR", "WARN", "INFO", "DEBUG", "TRACE");
 
     @Override
@@ -81,6 +83,9 @@ public class ApiServlet extends HttpServlet {
                     break;
                 case "/busca":
                     rota_busca(requisicao, resposta);
+                    break;
+                case "/resumo":
+                    rota_resumo(requisicao, resposta);
                     break;
                 case "/download":
                     rota_download(requisicao, resposta, usuario);
@@ -127,6 +132,36 @@ public class ApiServlet extends HttpServlet {
         if ("1".equals(requisicao.getParameter("abrindo"))) {
             LOG.info("log_viewer: " + usuario.login + " abriu " + arquivo.getFileName());
         }
+    }
+
+    private void rota_resumo(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+        Path arquivo = arquivo_pedido(requisicao);
+        IndiceLinhas indice = IndiceLinhas.de(arquivo);
+        ResumoLog resumo = ResumoLog.de(arquivo);
+        boolean completo = resumo.atualizar(indice, PRAZO_RESUMO_MS);
+
+        JsonObject corpo = new JsonObject();
+        corpo.addProperty("completo", completo);
+        corpo.addProperty("linhas_processadas", resumo.linhas_processadas());
+        corpo.addProperty("total_linhas", indice.total_linhas());
+        corpo.addProperty("minutos_por_intervalo", ResumoLog.MINUTOS_POR_INTERVALO);
+        corpo.addProperty("total_erros", resumo.total_erros());
+        corpo.addProperty("total_avisos", resumo.total_avisos());
+        corpo.addProperty("quantidade_grupos", resumo.quantidade_grupos());
+        corpo.addProperty("entradas_fora_dos_grupos", resumo.entradas_fora_dos_grupos());
+
+        JsonArray linha_do_tempo = new JsonArray();
+        for (int[] intervalo : resumo.linha_do_tempo()) {
+            JsonObject item = new JsonObject();
+            item.addProperty("i", intervalo[0]);
+            item.addProperty("e", intervalo[1]);
+            item.addProperty("w", intervalo[2]);
+            item.addProperty("l", intervalo[3]);
+            linha_do_tempo.add(item);
+        }
+        corpo.add("linha_do_tempo", linha_do_tempo);
+        corpo.add("grupos", GSON.toJsonTree(resumo.principais_grupos(MAXIMO_GRUPOS_RESUMO)));
+        enviar_json(resposta, corpo);
     }
 
     private void rota_linhas(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {

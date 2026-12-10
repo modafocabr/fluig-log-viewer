@@ -291,3 +291,170 @@
 .fluig-style-guide.wcm-log-viewer .lv-atalhos {
     margin-top: 6px;
 }
+
+/* ---------- Resumo: linha do tempo e mensagens agrupadas ---------- */
+
+.fluig-style-guide.wcm-log-viewer .lv-painel-cabecalho {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-painel-cabecalho .lv-dica {
+    flex: 1 1 auto;
+}
+
+/* Cores de status validadas para os dois temas (o Style Guide troca no modo escuro) */
+.fluig-style-guide.wcm-log-viewer .lv-serie-erro {
+    background-color: var(--fs-color-negative-base);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-serie-aviso {
+    background-color: var(--fs-color-warning-dark);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-linha-tempo-area {
+    position: relative;
+    margin: 0 0 10px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-legenda {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: var(--fs-color-neutral-dark-90);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-legenda-titulo {
+    color: var(--fs-color-neutral-mid-60);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-legenda-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-amostra-serie {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-linha-tempo {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 72px;
+    border-bottom: 1px solid var(--fs-color-neutral-light-20);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-intervalo {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 100%;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-intervalo-barra {
+    display: flex;
+    align-items: flex-end;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-intervalo-barra:hover {
+    background-color: var(--fs-color-neutral-light-10);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-intervalo-barra:focus-visible {
+    outline: 2px solid var(--fs-color-action-focus);
+    outline-offset: 1px;
+}
+
+/* A primeira filha (erro) fica na base; 2px de fundo separam os segmentos */
+.fluig-style-guide.wcm-log-viewer .lv-pilha {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 2px;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 3px 3px 0 0;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-segmento {
+    flex-basis: 0;
+    min-height: 2px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-eixo {
+    position: relative;
+    height: 16px;
+    font-size: 11px;
+    color: var(--fs-color-neutral-mid-60);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-eixo-marca {
+    position: absolute;
+    top: 2px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-dica-barra {
+    position: absolute;
+    top: 0;
+    z-index: 2;
+    padding: 2px 6px;
+    border-radius: 3px;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    color: var(--fs-color-neutral-light-00);
+    background-color: var(--fs-color-neutral-dark-90);
+    box-shadow: var(--fs-shadow-sm);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-tabela-grupos {
+    max-height: 320px;
+    overflow: auto;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-tabela-grupos .table {
+    margin-bottom: 0;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-coluna-numero {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-coluna-mensagem {
+    width: 100%;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-tabela-grupos .btn-link {
+    padding: 0;
+    height: auto;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-mensagem-grupo {
+    text-align: left;
+    white-space: normal;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    overflow: hidden;
+    font-family: Consolas, "DejaVu Sans Mono", "Courier New", monospace;
+    font-size: 12px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-categoria {
+    color: var(--fs-color-neutral-mid-60);
+}
