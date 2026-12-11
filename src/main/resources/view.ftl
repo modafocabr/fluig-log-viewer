@@ -31,7 +31,22 @@
         "sem_ocorrencias": "${i18n.getTranslation('lv.sem_ocorrencias')?json_string}",
         "buscar_ocorrencias": "${i18n.getTranslation('lv.buscar_ocorrencias')?json_string}",
         "ir_primeira": "${i18n.getTranslation('lv.ir_primeira')?json_string}",
-        "ir_ultima": "${i18n.getTranslation('lv.ir_ultima')?json_string}"
+        "ir_ultima": "${i18n.getTranslation('lv.ir_ultima')?json_string}",
+        "rastreio_resumo": "${i18n.getTranslation('lv.rastreio_resumo')?json_string}",
+        "rastreio_primeira": "${i18n.getTranslation('lv.rastreio_primeira')?json_string}",
+        "rastreio_ultima": "${i18n.getTranslation('lv.rastreio_ultima')?json_string}",
+        "rastreio_progresso": "${i18n.getTranslation('lv.rastreio_progresso')?json_string}",
+        "rastreio_parado": "${i18n.getTranslation('lv.rastreio_parado')?json_string}",
+        "rastreio_sem_criterio": "${i18n.getTranslation('lv.rastreio_sem_criterio')?json_string}",
+        "rastreio_sem_arquivos": "${i18n.getTranslation('lv.rastreio_sem_arquivos')?json_string}",
+        "rastreio_nenhuma": "${i18n.getTranslation('lv.rastreio_nenhuma')?json_string}",
+        "rastreio_ignoradas": "${i18n.getTranslation('lv.rastreio_ignoradas')?json_string}",
+        "rastreio_barra": "${i18n.getTranslation('lv.rastreio_barra')?json_string}",
+        "rastreio_sem_ocorrencia": "${i18n.getTranslation('lv.rastreio_sem_ocorrencia')?json_string}",
+        "abrir_dia": "${i18n.getTranslation('lv.abrir_dia')?json_string}",
+        "rastrear_grupo": "${i18n.getTranslation('lv.rastrear_grupo')?json_string}",
+        "criterio": "${i18n.getTranslation('lv.criterio')?json_string}",
+        "todos_niveis": "${i18n.getTranslation('lv.todos_niveis')?json_string}"
     }</script>
 
     <div class="alert alert-danger" role="alert" data-aviso hidden></div>
@@ -67,6 +82,10 @@
             <button type="button" class="btn btn-default btn-sm" data-acao="painel_resumo" aria-expanded="false" title="${i18n.getTranslation('lv.resumo_dica')}">
                 <i class="flaticon flaticon-bar-chart-time icon-sm" aria-hidden="true"></i>
                 ${i18n.getTranslation('lv.resumo')}
+            </button>
+            <button type="button" class="btn btn-default btn-sm" data-acao="painel_rastreio" aria-expanded="false" title="${i18n.getTranslation('lv.dias_dica')}">
+                <i class="flaticon flaticon-calendar icon-sm" aria-hidden="true"></i>
+                ${i18n.getTranslation('lv.dias')}
             </button>
             <button type="button" class="btn btn-default btn-sm" data-acao="baixar" title="${i18n.getTranslation('lv.baixar_dica')}">
                 <i class="flaticon flaticon-download icon-sm" aria-hidden="true"></i>
@@ -120,7 +139,7 @@
                 </figcaption>
                 <div class="lv-linha-tempo" data-linha-tempo role="group" aria-label="${i18n.getTranslation('lv.linha_tempo')}"></div>
                 <div class="lv-eixo" data-eixo aria-hidden="true"></div>
-                <div class="lv-dica-barra" data-dica-barra role="tooltip" hidden></div>
+                <div class="lv-dica-barra" role="tooltip" hidden></div>
             </figure>
 
             <div class="lv-tabela-grupos" data-tabela-grupos hidden>
@@ -133,12 +152,58 @@
                             <th scope="col">${i18n.getTranslation('lv.mensagem')}</th>
                             <th scope="col">${i18n.getTranslation('lv.primeira')}</th>
                             <th scope="col">${i18n.getTranslation('lv.ultima')}</th>
+                            <th scope="col"><span class="sr-only">${i18n.getTranslation('lv.acoes')}</span></th>
                         </tr>
                     </thead>
                     <tbody data-grupos></tbody>
                 </table>
             </div>
             <p class="lv-dica">${i18n.getTranslation('lv.resumo_ajuda')}</p>
+        </div>
+
+        <div class="lv-painel lv-painel-resumo" data-painel="rastreio" hidden>
+            <div class="lv-painel-cabecalho">
+                <span class="lv-painel-titulo">${i18n.getTranslation('lv.rastreio')}</span>
+                <label for="lvPeriodo_${instanceId}" class="lv-rotulo-hora">${i18n.getTranslation('lv.periodo')}</label>
+                <select id="lvPeriodo_${instanceId}" name="lvPeriodo_${instanceId}" class="form-control input-sm lv-periodo" data-periodo>
+                    <option value="7">${i18n.getTranslation('lv.periodo_7')}</option>
+                    <option value="30" selected>${i18n.getTranslation('lv.periodo_30')}</option>
+                    <option value="90">${i18n.getTranslation('lv.periodo_90')}</option>
+                    <option value="0">${i18n.getTranslation('lv.periodo_todos')}</option>
+                </select>
+                <button type="button" class="btn btn-primary btn-sm" data-acao="rastrear">
+                    <i class="flaticon flaticon-calendar icon-sm" aria-hidden="true"></i>
+                    ${i18n.getTranslation('lv.rastrear')}
+                </button>
+                <button type="button" class="btn btn-default btn-sm" data-acao="parar_rastreio" disabled>${i18n.getTranslation('lv.parar')}</button>
+            </div>
+            <p class="lv-dica lv-rastreio-criterio" data-rastreio-criterio></p>
+            <p class="lv-dica" data-rastreio-status aria-live="polite"></p>
+
+            <figure class="lv-linha-tempo-area" data-dias-area hidden>
+                <figcaption class="lv-legenda">
+                    <span class="lv-legenda-item"><span class="lv-amostra-serie lv-serie-dia" aria-hidden="true"></span>${i18n.getTranslation('lv.ocorrencias_por_dia')}</span>
+                </figcaption>
+                <div class="lv-linha-tempo" data-dias role="group" aria-label="${i18n.getTranslation('lv.ocorrencias_por_dia')}"></div>
+                <div class="lv-eixo" data-eixo-dias aria-hidden="true"></div>
+                <div class="lv-dica-barra" role="tooltip" hidden></div>
+            </figure>
+
+            <div class="lv-tabela-grupos" data-tabela-dias hidden>
+                <table class="table table-condensed table-hover">
+                    <caption class="sr-only">${i18n.getTranslation('lv.ocorrencias_por_dia')}</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">${i18n.getTranslation('lv.dia')}</th>
+                            <th scope="col" class="lv-coluna-numero">${i18n.getTranslation('lv.ocorrencias')}</th>
+                            <th scope="col">${i18n.getTranslation('lv.primeira')}</th>
+                            <th scope="col">${i18n.getTranslation('lv.ultima')}</th>
+                        </tr>
+                    </thead>
+                    <tbody data-linhas-dias></tbody>
+                </table>
+            </div>
+            <p class="lv-dica">${i18n.getTranslation('lv.rastreio_ajuda')}</p>
         </div>
 
         <div class="lv-area" data-area-principal>
@@ -183,6 +248,10 @@
                     ${i18n.getTranslation('lv.buscar')}
                 </button>
                 <button type="button" class="btn btn-default btn-sm" data-acao="parar_busca" disabled>${i18n.getTranslation('lv.parar')}</button>
+                <button type="button" class="btn btn-default btn-sm" data-acao="rastrear" title="${i18n.getTranslation('lv.rastrear_dica')}">
+                    <i class="flaticon flaticon-calendar icon-sm" aria-hidden="true"></i>
+                    ${i18n.getTranslation('lv.rastrear')}
+                </button>
                 <span class="lv-status-busca" data-status-busca aria-live="polite"></span>
             </form>
             <div class="lv-rolagem lv-rolagem-resultados" data-rolagem-resultados tabindex="0" role="region" aria-label="${i18n.getTranslation('lv.area_resultados')}">

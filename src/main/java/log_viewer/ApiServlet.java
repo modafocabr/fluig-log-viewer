@@ -30,6 +30,8 @@ import java.util.zip.ZipOutputStream;
  *   GET info?arquivo=               tamanho e total de linhas
  *   GET linhas?arquivo=&inicio=&quantidade=
  *   GET busca?arquivo=&termo=&regex=&maiusculas=&niveis=&de=&ate=&inicio=&limite=
+ *   GET resumo?arquivo=             ERROR e WARN por horario e agrupados
+ *   GET contagem?arquivo=&termo=&regex=&maiusculas=&niveis=&de=&ate=
  *   GET download?arquivo=&zip=1
  *
  * Sem sessao: 401; sem papel admin: 403. Nos dois casos a resposta e so o codigo do erro.
@@ -42,6 +44,7 @@ public class ApiServlet extends HttpServlet {
     private static final int MAXIMO_LINHAS_POR_PEDIDO = 2000;
     private static final int MAXIMO_GRUPOS_RESUMO = 300;
     private static final long PRAZO_RESUMO_MS = 15000;
+    private static final long PRAZO_CONTAGEM_MS = 10000;
     private static final Set<String> NIVEIS_VALIDOS = Set.of("ERROR", "WARN", "INFO", "DEBUG", "TRACE");
 
     @Override
@@ -86,6 +89,9 @@ public class ApiServlet extends HttpServlet {
                     break;
                 case "/resumo":
                     rota_resumo(requisicao, resposta);
+                    break;
+                case "/contagem":
+                    rota_contagem(requisicao, resposta);
                     break;
                 case "/download":
                     rota_download(requisicao, resposta, usuario);
@@ -193,17 +199,7 @@ public class ApiServlet extends HttpServlet {
 
     private void rota_busca(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
-        BuscaLog.Criterio criterio = new BuscaLog.Criterio();
-        String termo = requisicao.getParameter("termo");
-        criterio.termo = termo == null ? "" : termo;
-        if (criterio.termo.length() > 500) {
-            throw new PedidoInvalido("termo_longo", "termo com mais de 500 caracteres");
-        }
-        criterio.regex = "1".equals(requisicao.getParameter("regex"));
-        criterio.maiusculas = "1".equals(requisicao.getParameter("maiusculas"));
-        criterio.niveis = niveis(requisicao.getParameter("niveis"));
-        criterio.minuto_de = FormatoLog.minuto_de_texto(requisicao.getParameter("de"));
-        criterio.minuto_ate = FormatoLog.minuto_de_texto(requisicao.getParameter("ate"));
+        BuscaLog.Criterio criterio = criterio_pedido(requisicao);
         criterio.linha_inicial = inteiro(requisicao, "inicio", 0, 0, Integer.MAX_VALUE);
         criterio.limite = inteiro(requisicao, "limite", 200, 1, BuscaLog.LIMITE_MAXIMO);
 
@@ -223,6 +219,29 @@ public class ApiServlet extends HttpServlet {
         corpo.addProperty("linhas_varridas", resultado.linhas_varridas);
         corpo.addProperty("parou_por", resultado.parou_por);
         corpo.addProperty("total_linhas", indice.total_linhas());
+        enviar_json(resposta, corpo);
+    }
+
+    private void rota_contagem(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+        Path arquivo = arquivo_pedido(requisicao);
+        BuscaLog.Criterio criterio = criterio_pedido(requisicao);
+        if (criterio.termo.isEmpty() && criterio.niveis.isEmpty()) {
+            throw new PedidoInvalido("criterio_vazio", "informe um termo ou um nivel");
+        }
+        ContagemLog contagem = ContagemLog.de(arquivo, criterio);
+        boolean completo = contagem.atualizar(PRAZO_CONTAGEM_MS);
+
+        JsonObject corpo = new JsonObject();
+        corpo.addProperty("arquivo", arquivo.getFileName().toString());
+        corpo.addProperty("completo", completo);
+        corpo.addProperty("bytes_processados", contagem.bytes_processados());
+        corpo.addProperty("bytes", contagem.bytes());
+        corpo.addProperty("total", contagem.total());
+        corpo.addProperty("primeira_linha", contagem.primeira_linha());
+        corpo.addProperty("primeiro_minuto", contagem.primeiro_minuto());
+        corpo.addProperty("ultima_linha", contagem.ultima_linha());
+        corpo.addProperty("ultimo_minuto", contagem.ultimo_minuto());
+        corpo.addProperty("linhas_ignoradas", contagem.linhas_ignoradas());
         enviar_json(resposta, corpo);
     }
 
@@ -271,6 +290,22 @@ public class ApiServlet extends HttpServlet {
             throw new PedidoInvalido("arquivo_invalido", "arquivo inexistente ou nao permitido");
         }
         return arquivo;
+    }
+
+    /** Termo, regex, maiusculas, niveis e horario, iguais na busca e na contagem. */
+    private static BuscaLog.Criterio criterio_pedido(HttpServletRequest requisicao) {
+        BuscaLog.Criterio criterio = new BuscaLog.Criterio();
+        String termo = requisicao.getParameter("termo");
+        criterio.termo = termo == null ? "" : termo;
+        if (criterio.termo.length() > 500) {
+            throw new PedidoInvalido("termo_longo", "termo com mais de 500 caracteres");
+        }
+        criterio.regex = "1".equals(requisicao.getParameter("regex"));
+        criterio.maiusculas = "1".equals(requisicao.getParameter("maiusculas"));
+        criterio.niveis = niveis(requisicao.getParameter("niveis"));
+        criterio.minuto_de = FormatoLog.minuto_de_texto(requisicao.getParameter("de"));
+        criterio.minuto_ate = FormatoLog.minuto_de_texto(requisicao.getParameter("ate"));
+        return criterio;
     }
 
     private static int inteiro(HttpServletRequest requisicao, String nome, int padrao, int minimo, int maximo) {

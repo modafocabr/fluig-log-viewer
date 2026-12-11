@@ -429,6 +429,10 @@
     margin-bottom: 0;
 }
 
+.fluig-style-guide.wcm-log-viewer .lv-tabela-grupos .table > tbody > tr > td {
+    vertical-align: middle;
+}
+
 .fluig-style-guide.wcm-log-viewer .lv-coluna-numero {
     text-align: right;
     font-variant-numeric: tabular-nums;
@@ -457,4 +461,30 @@
 
 .fluig-style-guide.wcm-log-viewer .lv-categoria {
     color: var(--fs-color-neutral-mid-60);
+}
+
+/* ---------- Rastreio em varios dias ---------- */
+
+.fluig-style-guide.wcm-log-viewer .lv-periodo {
+    width: auto;
+    min-width: 170px;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-rastreio-criterio {
+    margin: 0 0 4px;
+    word-break: break-word;
+}
+
+/* Serie unica: azul da marca, que passa no contraste dos dois temas */
+.fluig-style-guide.wcm-log-viewer .lv-serie-dia {
+    background-color: var(--fs-color-brand-01-base);
+}
+
+/* Dia analisado sem ocorrencia: so um traco na base, diferente do dia sem arquivo */
+.fluig-style-guide.wcm-log-viewer .lv-dia-zero {
+    box-shadow: inset 0 -2px 0 var(--fs-color-neutral-mid-40);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-eixo-marca-fim {
+    left: auto;
 }

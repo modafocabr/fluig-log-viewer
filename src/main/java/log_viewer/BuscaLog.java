@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -178,32 +177,35 @@ public final class BuscaLog {
         FormatoLog.Estado cabecalho = FormatoLog.ler_cabecalho(texto);
         FormatoLog.Estado estado = cabecalho != null ? cabecalho : estado_anterior;
 
-        if (!criterio.niveis.isEmpty() && (estado.nivel == null || !criterio.niveis.contains(estado.nivel))) {
-            return estado;
-        }
-        if (criterio.minuto_de >= 0 && (estado.minuto < 0 || estado.minuto < criterio.minuto_de)) {
-            return estado;
-        }
-        if (criterio.minuto_ate >= 0 && (estado.minuto < 0 || estado.minuto > criterio.minuto_ate)) {
-            return estado;
-        }
-        if (padrao != null) {
-            Matcher comparacao = padrao.matcher(new TextoComPrazo(texto, prazo));
-            boolean achou;
-            try {
-                achou = comparacao.find();
-            } catch (PrazoEsgotado erro) {
-                achou = false;
-            }
-            if (!achou) {
+        try {
+            if (!confere(texto, estado, padrao, criterio, prazo)) {
                 return estado;
             }
+        } catch (PrazoEsgotado erro) {
+            return estado;
         }
         String exibido = texto.length() > TAMANHO_TEXTO_RESULTADO
                 ? texto.substring(0, TAMANHO_TEXTO_RESULTADO) + IndiceLinhas.MARCA_CORTE
                 : (cortada ? texto + IndiceLinhas.MARCA_CORTE : texto);
         resposta.resultados.add(new Resultado(numero, exibido, estado.nivel));
         return estado;
+    }
+
+    /**
+     * Filtro de nivel, horario e padrao de uma linha, com o estado (nivel, minuto) da
+     * entrada a que ela pertence. Lanca PrazoEsgotado se a regex passar do prazo.
+     */
+    static boolean confere(String texto, FormatoLog.Estado estado, Pattern padrao, Criterio criterio, long prazo) {
+        if (!criterio.niveis.isEmpty() && (estado.nivel == null || !criterio.niveis.contains(estado.nivel))) {
+            return false;
+        }
+        if (criterio.minuto_de >= 0 && (estado.minuto < 0 || estado.minuto < criterio.minuto_de)) {
+            return false;
+        }
+        if (criterio.minuto_ate >= 0 && (estado.minuto < 0 || estado.minuto > criterio.minuto_ate)) {
+            return false;
+        }
+        return padrao == null || padrao.matcher(new TextoComPrazo(texto, prazo)).find();
     }
 
     /**

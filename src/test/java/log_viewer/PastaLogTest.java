@@ -46,8 +46,13 @@ class PastaLogTest {
         PastaLog.ArquivoLog hoje = pasta.listar().stream().filter(item -> item.nome.equals("server.log")).findFirst().orElseThrow();
         assertEquals("server", ontem.tipo);
         assertEquals("2026-12-09", ontem.data);
+        assertEquals("2026-12-09", ontem.dia);
         assertFalse(ontem.atual);
         assertTrue(hoje.atual);
+        assertNull(hoje.data);
+        // Sem data no nome: o dia vem da ultima escrita, no fuso do servidor
+        assertEquals(java.time.Instant.ofEpochMilli(pasta.caminho().resolve("server.log").toFile().lastModified())
+                .atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString(), hoje.dia);
         assertEquals("desempenho", PastaLog.tipo_do_arquivo("x.csv"));
     }
 

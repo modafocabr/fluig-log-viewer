@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0] - 2026-12-11
+
+### Adicionado
+- Rastrear em vários dias (botão **Dias** e **Rastrear dias** na busca): conta a busca atual nos `server.log` do período (7, 30, 90 dias ou todos), com gráfico de ocorrências por dia, tabela com total, primeira e última hora de cada dia e o resumo do período (total, em quantos dias, primeira e última vez).
+- Clique num dia abre o arquivo daquele dia na primeira ocorrência e roda a busca; clique na hora vai à primeira ou à última.
+- Botão de rastrear em cada mensagem agrupada do resumo.
+- Rota `contagem` na API. A contagem lê o arquivo direto (sem índice de linhas), é incremental e fica em cache por arquivo e critério. Sem termo, conta só as entradas do nível.
+- Campo `dia` na lista de arquivos (no `server.log` atual, o dia da última escrita no fuso do servidor).
+
+### Alterado
+- O filtro de nível, horário e padrão de uma linha ficou num só método, usado pela busca e pela contagem.
+
+### Corrigido
+- Mensagem de regex inválida com pontuação dobrada ("inválida.:").
+
 ## [0.3.0] - 2026-12-10
 
 ### Adicionado

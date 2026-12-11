@@ -1,5 +1,5 @@
 /*
- * Log Viewer para Fluig (v0.3.0)
+ * Log Viewer para Fluig (v0.4.0)
  *
  * Tela de leitura dos logs do servidor, no estilo do glogg: o log em cima, os
  * resultados da busca embaixo, marcadores, destaques por cor e acompanhamento ao vivo.
@@ -53,7 +53,9 @@ var LogViewer = SuperWidget.extend({
             temporizador: null,
             rolagem_programada: false,
             resumo: null,
-            sequencia_resumo: 0
+            sequencia_resumo: 0,
+            rastreio: null,
+            sequencia_rastreio: 0
         };
         this.destaques_desligados = this.recuperar_de_travamento();
         this.destaques_compilados = this.compilar_destaques();
@@ -793,22 +795,13 @@ var LogViewer = SuperWidget.extend({
             return;
         }
         this.cancelar_busca();
-        const termo = this.elemento('termo').value;
-        const regex = this.elemento('regex').checked;
-        const maiusculas = this.elemento('maiusculas').checked;
-        const niveis = Array.from(this.raiz.querySelectorAll('[data-nivel]:checked')).map((caixa) => caixa.value);
-        const parametros = {
+        const criterio = this.criterio_da_busca();
+        const parametros = Object.assign(this.parametros_do_criterio(criterio), {
             arquivo: this.estado.arquivo.nome,
-            termo: termo,
-            regex: regex ? 1 : '',
-            maiusculas: maiusculas ? 1 : '',
-            niveis: niveis.join(','),
-            de: this.elemento('de').value,
-            ate: this.elemento('ate').value,
             limite: this.RESULTADOS_POR_PEDIDO
-        };
+        });
         const sequencia = ++this.estado.sequencia_busca;
-        this.estado.busca = { padrao: this.padrao_da_busca(termo, regex, maiusculas) };
+        this.estado.busca = { padrao: this.padrao_da_busca(criterio.termo, criterio.regex, criterio.maiusculas) };
         this.estado.resultados = [];
         this.lista_resultados.atualizar();
         this.lista_principal.desenhar();
@@ -840,7 +833,7 @@ var LogViewer = SuperWidget.extend({
                 return;
             }
             if (erro && erro.codigo === 'regex_invalida') {
-                this.elemento('status-busca').textContent = this.textos.regex_invalida + (erro.detalhe ? ': ' + erro.detalhe : '');
+                this.elemento('status-busca').textContent = this.textos.regex_invalida + (erro.detalhe ? ' (' + erro.detalhe + ')' : '');
             } else {
                 this.tratar_erro(erro);
             }
@@ -853,6 +846,39 @@ var LogViewer = SuperWidget.extend({
         this.estado_busca(false);
         const quantidade = this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados;
         this.elemento('status-busca').textContent = quantidade + ' · ' + (motivo === 'limite' ? this.textos.busca_limite : this.textos.busca_fim);
+    },
+
+    criterio_da_busca: function () {
+        return {
+            termo: this.elemento('termo').value,
+            regex: this.elemento('regex').checked,
+            maiusculas: this.elemento('maiusculas').checked,
+            niveis: Array.from(this.raiz.querySelectorAll('[data-nivel]:checked')).map((caixa) => caixa.value),
+            de: this.elemento('de').value,
+            ate: this.elemento('ate').value
+        };
+    },
+
+    preencher_busca: function (criterio) {
+        this.elemento('termo').value = criterio.termo;
+        this.elemento('regex').checked = criterio.regex;
+        this.elemento('maiusculas').checked = criterio.maiusculas;
+        this.raiz.querySelectorAll('[data-nivel]').forEach((caixa) => {
+            caixa.checked = criterio.niveis.indexOf(caixa.value) >= 0;
+        });
+        this.elemento('de').value = criterio.de;
+        this.elemento('ate').value = criterio.ate;
+    },
+
+    parametros_do_criterio: function (criterio) {
+        return {
+            termo: criterio.termo,
+            regex: criterio.regex ? 1 : '',
+            maiusculas: criterio.maiusculas ? 1 : '',
+            niveis: criterio.niveis.join(','),
+            de: criterio.de,
+            ate: criterio.ate
+        };
     },
 
     cancelar_busca: function () {
@@ -1079,18 +1105,37 @@ var LogViewer = SuperWidget.extend({
             linha.appendChild(mensagem);
             linha.appendChild(this.celula_hora(grupo.primeiro_minuto, grupo.primeira_linha, this.textos.ir_primeira));
             linha.appendChild(this.celula_hora(grupo.ultimo_minuto, grupo.ultima_linha, this.textos.ir_ultima));
+
+            const acoes = document.createElement('td');
+            const rastrear = document.createElement('button');
+            rastrear.type = 'button';
+            rastrear.className = 'btn btn-link btn-sm';
+            rastrear.dataset.acao = 'rastrear_grupo';
+            rastrear.dataset.indice = String(indice);
+            rastrear.title = this.textos.rastrear_grupo;
+            rastrear.setAttribute('aria-label', this.textos.rastrear_grupo);
+            const icone = document.createElement('i');
+            icone.className = 'flaticon flaticon-calendar icon-sm';
+            icone.setAttribute('aria-hidden', 'true');
+            rastrear.appendChild(icone);
+            acoes.appendChild(rastrear);
+            linha.appendChild(acoes);
             fragmento.appendChild(linha);
         });
         this.elemento('grupos').replaceChildren(fragmento);
         this.elemento('tabela-grupos').hidden = !grupos.length;
     },
 
-    celula_hora: function (minuto, linha, dica) {
+    // Com arquivo, o botao abre aquele arquivo antes de ir para a linha
+    celula_hora: function (minuto, linha, dica, arquivo) {
         const celula = document.createElement('td');
         const botao = document.createElement('button');
         botao.type = 'button';
         botao.className = 'btn btn-link btn-sm';
-        botao.dataset.acao = 'ir_linha';
+        botao.dataset.acao = arquivo ? 'abrir_dia' : 'ir_linha';
+        if (arquivo) {
+            botao.dataset.arquivo = arquivo;
+        }
         botao.dataset.linha = String(linha);
         botao.title = dica + ' (' + this.textos.linha + ' ' + (linha + 1) + ')';
         botao.textContent = minuto >= 0 ? this.formatar_minuto(minuto) : String(linha + 1);
@@ -1100,24 +1145,40 @@ var LogViewer = SuperWidget.extend({
 
     // Busca comum (sem regex), diferenciando maiusculas, so no nivel do grupo
     buscar_grupo: function (indice) {
-        const grupo = this.estado.resumo && this.estado.resumo.grupos[indice];
-        if (!grupo) {
-            return;
+        if (this.preencher_busca_do_grupo(indice)) {
+            this.buscar();
         }
-        this.elemento('termo').value = grupo.chave_busca;
-        this.elemento('regex').checked = false;
-        this.elemento('maiusculas').checked = true;
-        this.raiz.querySelectorAll('[data-nivel]').forEach((caixa) => {
-            caixa.checked = caixa.value === grupo.nivel;
-        });
-        this.elemento('de').value = '';
-        this.elemento('ate').value = '';
-        this.buscar();
     },
 
+    rastrear_grupo: function (indice) {
+        if (this.preencher_busca_do_grupo(indice)) {
+            this.rastrear();
+        }
+    },
+
+    preencher_busca_do_grupo: function (indice) {
+        const grupo = this.estado.resumo && this.estado.resumo.grupos[indice];
+        if (!grupo) {
+            return false;
+        }
+        this.preencher_busca({
+            termo: grupo.chave_busca,
+            regex: false,
+            maiusculas: true,
+            niveis: [grupo.nivel],
+            de: '',
+            ate: ''
+        });
+        return true;
+    },
+
+    // Serve aos dois graficos: a dica e a do proprio figure da barra
     mostrar_dica_barra: function (barra) {
-        const dica = this.elemento('dica-barra');
-        const area = this.elemento('linha-tempo-area');
+        const area = barra.closest('figure');
+        const dica = area && area.querySelector('[role="tooltip"]');
+        if (!dica) {
+            return;
+        }
         dica.textContent = barra.dataset.dica;
         dica.hidden = false;
         const caixa_area = area.getBoundingClientRect();
@@ -1129,13 +1190,338 @@ var LogViewer = SuperWidget.extend({
     },
 
     esconder_dica_barra: function () {
-        this.elemento('dica-barra').hidden = true;
+        this.raiz.querySelectorAll('.lv-dica-barra').forEach((dica) => {
+            dica.hidden = true;
+        });
     },
 
     formatar_minuto: function (minuto) {
         const hora = Math.floor(minuto / 60) % 24;
         const resto = minuto % 60;
         return (minuto >= 24 * 60 ? '24' : String(hora).padStart(2, '0')) + ':' + String(resto).padStart(2, '0');
+    },
+
+    // ------------------------------------------------------------------
+    // Rastreio: a busca contada nos server.log de varios dias
+    // ------------------------------------------------------------------
+
+    // Os server.log do periodo, do mais antigo para o mais novo. O periodo conta do dia mais novo.
+    arquivos_do_periodo: function (dias) {
+        const servidor = this.estado.arquivos.filter((item) => item.tipo === 'server' && item.dia);
+        servidor.sort((a, b) => a.dia.localeCompare(b.dia) || (a.atual ? 1 : 0) - (b.atual ? 1 : 0));
+        if (!dias || !servidor.length) {
+            return servidor;
+        }
+        const limite = this.somar_dias(servidor[servidor.length - 1].dia, 1 - dias);
+        return servidor.filter((item) => item.dia >= limite);
+    },
+
+    somar_dias: function (dia, quantidade) {
+        const partes = String(dia).split('-').map(Number);
+        return new Date(Date.UTC(partes[0], partes[1] - 1, partes[2] + quantidade)).toISOString().slice(0, 10);
+    },
+
+    // Um arquivo por vez, cada um em pedidos curtos ate completar: nao segura o servidor
+    rastrear: async function () {
+        const criterio = this.criterio_da_busca();
+        this.cancelar_rastreio(true);
+        this.abrir_painel('rastreio');
+        this.mostrar_criterio_rastreio(criterio);
+        const status = this.elemento('rastreio-status');
+        if (!criterio.termo && !criterio.niveis.length) {
+            this.estado.rastreio = null;
+            this.desenhar_rastreio();
+            status.textContent = this.textos.rastreio_sem_criterio;
+            return;
+        }
+        const sequencia = ++this.estado.sequencia_rastreio;
+        this.estado_rastreio(true);
+        status.textContent = this.textos.carregando;
+        try {
+            // A lista pode ter mudado desde a abertura (o server.log gira a meia-noite)
+            const lista = await this.chamar('arquivos');
+            if (sequencia !== this.estado.sequencia_rastreio) {
+                return;
+            }
+            this.atualizar_lista_arquivos(lista.arquivos);
+
+            const arquivos = this.arquivos_do_periodo(Number(this.elemento('periodo').value));
+            this.estado.rastreio = { criterio: criterio, arquivos: arquivos, contagens: [] };
+            this.desenhar_rastreio();
+            if (!arquivos.length) {
+                this.estado_rastreio(false);
+                status.textContent = this.textos.rastreio_sem_arquivos;
+                return;
+            }
+            const parametros = this.parametros_do_criterio(criterio);
+            for (let i = 0; i < arquivos.length; i++) {
+                const item = arquivos[i];
+                let resposta = null;
+                do {
+                    const percentual = resposta && resposta.bytes
+                        ? Math.min(99, Math.floor(resposta.bytes_processados * 100 / resposta.bytes))
+                        : 0;
+                    status.textContent = this.formatar_texto(this.textos.rastreio_progresso, {
+                        atual: i + 1,
+                        total: arquivos.length,
+                        dia: this.formatar_dia_curto(item.dia)
+                    }) + ' ' + percentual + '%';
+                    resposta = await this.chamar('contagem', Object.assign({ arquivo: item.nome }, parametros));
+                    if (sequencia !== this.estado.sequencia_rastreio) {
+                        return;
+                    }
+                } while (!resposta.completo);
+                this.estado.rastreio.contagens.push(Object.assign({ item: item }, resposta));
+                this.desenhar_rastreio();
+            }
+        } catch (erro) {
+            if (sequencia !== this.estado.sequencia_rastreio) {
+                return;
+            }
+            this.estado_rastreio(false);
+            if (erro && erro.codigo === 'regex_invalida') {
+                status.textContent = this.textos.regex_invalida + (erro.detalhe ? ' (' + erro.detalhe + ')' : '');
+            } else if (erro && erro.status === 400 && erro.codigo === 'arquivo_invalido') {
+                // O arquivo sumiu da pasta durante o rastreio: mostra o que ja foi contado
+                status.textContent = this.texto_rastreio();
+            } else {
+                status.textContent = '';
+                this.tratar_erro(erro);
+            }
+            return;
+        }
+        this.estado_rastreio(false);
+        status.textContent = this.texto_rastreio();
+    },
+
+    // silencioso: so cancela, sem escrever "parado" (usado antes de um rastreio novo)
+    cancelar_rastreio: function (silencioso) {
+        if (!this.raiz.querySelector('[data-acao="parar_rastreio"]').disabled) {
+            this.estado.sequencia_rastreio++;
+            this.estado_rastreio(false);
+            if (!silencioso) {
+                const resumo = this.estado.rastreio && this.estado.rastreio.contagens.length ? this.texto_rastreio() + ' · ' : '';
+                this.elemento('rastreio-status').textContent = resumo + this.textos.rastreio_parado;
+            }
+        }
+    },
+
+    estado_rastreio: function (ativo) {
+        this.raiz.querySelectorAll('[data-acao="rastrear"]').forEach((botao) => {
+            botao.disabled = ativo;
+        });
+        this.raiz.querySelector('[data-acao="parar_rastreio"]').disabled = !ativo;
+    },
+
+    // Troca a lista de arquivos sem reabrir o arquivo aberto
+    atualizar_lista_arquivos: function (arquivos) {
+        if (!Array.isArray(arquivos)) {
+            return;
+        }
+        this.estado.arquivos = arquivos;
+        const aberto = this.estado.arquivo && this.estado.arquivo.nome;
+        this.montar_seletor();
+        if (aberto && arquivos.some((item) => item.nome === aberto)) {
+            this.elemento('arquivo').value = aberto;
+        }
+    },
+
+    mostrar_criterio_rastreio: function (criterio) {
+        const partes = [];
+        if (criterio.termo) {
+            partes.push('"' + criterio.termo + '"' + (criterio.regex ? ' (regex)' : '') + (criterio.maiusculas ? ' (Aa)' : ''));
+        }
+        partes.push(criterio.niveis.length ? criterio.niveis.join(', ') : this.textos.todos_niveis);
+        if (criterio.de || criterio.ate) {
+            partes.push((criterio.de || '00:00') + ' - ' + (criterio.ate || '23:59'));
+        }
+        this.elemento('rastreio-criterio').textContent = this.textos.criterio + ': ' + partes.join(' · ');
+    },
+
+    texto_rastreio: function () {
+        const contagens = this.estado.rastreio ? this.estado.rastreio.contagens : [];
+        const com_ocorrencia = contagens.filter((contagem) => contagem.total > 0);
+        const dias = new Set(contagens.map((contagem) => contagem.item.dia));
+        const dias_com_ocorrencia = new Set(com_ocorrencia.map((contagem) => contagem.item.dia));
+        const ignoradas = contagens.reduce((soma, contagem) => soma + (contagem.linhas_ignoradas || 0), 0);
+        let texto;
+        if (!com_ocorrencia.length) {
+            texto = this.formatar_texto(this.textos.rastreio_nenhuma, { arquivos: this.formatar_numero(dias.size) });
+        } else {
+            const total = com_ocorrencia.reduce((soma, contagem) => soma + contagem.total, 0);
+            const primeira = com_ocorrencia[0];
+            const ultima = com_ocorrencia[com_ocorrencia.length - 1];
+            texto = this.formatar_texto(this.textos.rastreio_resumo, {
+                total: this.formatar_numero(total),
+                dias: this.formatar_numero(dias_com_ocorrencia.size),
+                arquivos: this.formatar_numero(dias.size)
+            });
+            texto += ' · ' + this.formatar_texto(this.textos.rastreio_primeira, {
+                quando: this.formatar_quando(primeira.item.dia, primeira.primeiro_minuto)
+            });
+            texto += ' · ' + this.formatar_texto(this.textos.rastreio_ultima, {
+                quando: this.formatar_quando(ultima.item.dia, ultima.ultimo_minuto)
+            });
+        }
+        if (ignoradas) {
+            texto += ' · ' + this.formatar_texto(this.textos.rastreio_ignoradas, { total: this.formatar_numero(ignoradas) });
+        }
+        return texto;
+    },
+
+    formatar_quando: function (dia, minuto) {
+        return this.formatar_dia_curto(dia) + (minuto >= 0 ? ' ' + this.formatar_minuto(minuto) : '');
+    },
+
+    desenhar_rastreio: function () {
+        const rastreio = this.estado.rastreio;
+        const contagens = rastreio ? rastreio.contagens : [];
+        const area = this.elemento('dias-area');
+        const tabela = this.elemento('tabela-dias');
+        this.esconder_dica_barra();
+        if (!contagens.length) {
+            area.hidden = true;
+            tabela.hidden = true;
+            this.elemento('dias').replaceChildren();
+            this.elemento('eixo-dias').replaceChildren();
+            this.elemento('linhas-dias').replaceChildren();
+            return;
+        }
+        this.desenhar_grafico_dias(rastreio);
+        this.desenhar_tabela_dias(contagens);
+    },
+
+    // Uma posicao por dia do calendario: dia sem arquivo fica vazio, dia sem ocorrencia so com a base
+    desenhar_grafico_dias: function (rastreio) {
+        const por_dia = new Map();
+        rastreio.contagens.forEach((contagem) => {
+            const dia = por_dia.get(contagem.item.dia) || { total: 0, contagem: null };
+            dia.total += contagem.total;
+            if (!dia.contagem || (!dia.contagem.total && contagem.total)) {
+                dia.contagem = contagem;
+            }
+            por_dia.set(contagem.item.dia, dia);
+        });
+        const primeiro = rastreio.arquivos[0].dia;
+        const ultimo = rastreio.arquivos[rastreio.arquivos.length - 1].dia;
+        const dias = [];
+        for (let dia = primeiro; dia <= ultimo && dias.length < 1000; dia = this.somar_dias(dia, 1)) {
+            dias.push(dia);
+        }
+        const maximo = Math.max(1, Math.max.apply(null, Array.from(por_dia.values()).map((dia) => dia.total)));
+
+        const fragmento = document.createDocumentFragment();
+        dias.forEach((dia) => {
+            const valor = por_dia.get(dia);
+            if (!valor || !valor.total) {
+                const vazio = document.createElement('span');
+                vazio.className = 'lv-intervalo' + (valor ? ' lv-dia-zero' : '');
+                if (valor) {
+                    vazio.title = this.formatar_texto(this.textos.rastreio_sem_ocorrencia, { dia: this.formatar_data(dia) });
+                }
+                fragmento.appendChild(vazio);
+                return;
+            }
+            const barra = document.createElement('button');
+            barra.type = 'button';
+            barra.className = 'lv-intervalo lv-intervalo-barra';
+            barra.dataset.acao = 'abrir_dia';
+            barra.dataset.arquivo = valor.contagem.item.nome;
+            barra.dataset.linha = String(valor.contagem.primeira_linha);
+            barra.dataset.buscar = '1';
+            const rotulo = this.formatar_texto(this.textos.rastreio_barra, {
+                dia: this.formatar_data(dia),
+                total: this.formatar_numero(valor.total)
+            });
+            barra.setAttribute('aria-label', rotulo);
+            barra.dataset.dica = rotulo;
+            const pilha = document.createElement('span');
+            pilha.className = 'lv-pilha';
+            pilha.style.height = Math.max(4, Math.round(valor.total * 100 / maximo)) + '%';
+            const segmento = document.createElement('span');
+            segmento.className = 'lv-segmento lv-serie-dia';
+            segmento.style.flexGrow = '1';
+            pilha.appendChild(segmento);
+            barra.appendChild(pilha);
+            fragmento.appendChild(barra);
+        });
+        this.elemento('dias').replaceChildren(fragmento);
+
+        // Ate 7 marcas no eixo, sempre com o primeiro e o ultimo dia
+        const eixo = document.createDocumentFragment();
+        const passo = Math.max(1, Math.ceil(dias.length / 7));
+        dias.forEach((dia, indice) => {
+            const ultimo_dia = indice === dias.length - 1;
+            if (indice % passo !== 0 && !ultimo_dia) {
+                return;
+            }
+            if (!ultimo_dia && dias.length - 1 - indice < passo / 2) {
+                return;
+            }
+            const marca = document.createElement('span');
+            marca.className = 'lv-eixo-marca' + (ultimo_dia && dias.length > 1 ? ' lv-eixo-marca-fim' : '');
+            if (ultimo_dia && dias.length > 1) {
+                marca.style.right = '0';
+            } else {
+                marca.style.left = (indice / dias.length * 100) + '%';
+            }
+            marca.textContent = this.formatar_dia_curto(dia);
+            eixo.appendChild(marca);
+        });
+        this.elemento('eixo-dias').replaceChildren(eixo);
+        this.elemento('dias-area').hidden = false;
+    },
+
+    desenhar_tabela_dias: function (contagens) {
+        const fragmento = document.createDocumentFragment();
+        contagens.filter((contagem) => contagem.total > 0).reverse().forEach((contagem) => {
+            const linha = document.createElement('tr');
+
+            const dia = document.createElement('td');
+            const abrir = document.createElement('button');
+            abrir.type = 'button';
+            abrir.className = 'btn btn-link btn-sm';
+            abrir.dataset.acao = 'abrir_dia';
+            abrir.dataset.arquivo = contagem.item.nome;
+            abrir.dataset.linha = String(contagem.primeira_linha);
+            abrir.dataset.buscar = '1';
+            abrir.title = this.textos.abrir_dia;
+            abrir.textContent = this.formatar_data(contagem.item.dia) + (contagem.item.atual ? ' (' + this.textos.hoje + ')' : '');
+            dia.appendChild(abrir);
+
+            const total = document.createElement('td');
+            total.className = 'lv-coluna-numero';
+            total.textContent = this.formatar_numero(contagem.total);
+
+            linha.appendChild(dia);
+            linha.appendChild(total);
+            linha.appendChild(this.celula_hora(contagem.primeiro_minuto, contagem.primeira_linha, this.textos.ir_primeira, contagem.item.nome));
+            linha.appendChild(this.celula_hora(contagem.ultimo_minuto, contagem.ultima_linha, this.textos.ir_ultima, contagem.item.nome));
+            fragmento.appendChild(linha);
+        });
+        this.elemento('linhas-dias').replaceChildren(fragmento);
+        this.elemento('tabela-dias').hidden = !this.elemento('linhas-dias').children.length;
+    },
+
+    // Abre o arquivo do dia (se for outro), vai para a linha e, se pedido, roda a busca do rastreio nele
+    abrir_dia: async function (nome, linha, buscar) {
+        if (!this.estado.arquivos.some((item) => item.nome === nome)) {
+            return;
+        }
+        if (!this.estado.arquivo || this.estado.arquivo.nome !== nome) {
+            this.elemento('arquivo').value = nome;
+            await this.abrir_arquivo(nome);
+            if (!this.estado.arquivo || this.estado.arquivo.nome !== nome) {
+                return;
+            }
+        }
+        if (linha >= 0) {
+            this.selecionar(linha, true);
+        }
+        if (buscar && this.estado.rastreio) {
+            this.preencher_busca(this.estado.rastreio.criterio);
+            this.buscar();
+        }
     },
 
     // ------------------------------------------------------------------
@@ -1241,17 +1627,18 @@ var LogViewer = SuperWidget.extend({
 
         this.elemento('arquivo').addEventListener('change', (evento) => this.abrir_arquivo(evento.target.value));
 
-        const linha_tempo = this.elemento('linha-tempo');
         const ao_entrar = (evento) => {
             const barra = evento.target.closest('.lv-intervalo-barra');
             if (barra) {
                 this.mostrar_dica_barra(barra);
             }
         };
-        linha_tempo.addEventListener('pointerover', ao_entrar);
-        linha_tempo.addEventListener('focusin', ao_entrar);
-        linha_tempo.addEventListener('pointerleave', () => this.esconder_dica_barra());
-        linha_tempo.addEventListener('focusout', () => this.esconder_dica_barra());
+        [this.elemento('linha-tempo'), this.elemento('dias')].forEach((grafico) => {
+            grafico.addEventListener('pointerover', ao_entrar);
+            grafico.addEventListener('focusin', ao_entrar);
+            grafico.addEventListener('pointerleave', () => this.esconder_dica_barra());
+            grafico.addEventListener('focusout', () => this.esconder_dica_barra());
+        });
 
         this.elemento('form-busca').addEventListener('submit', (evento) => {
             evento.preventDefault();
@@ -1328,6 +1715,11 @@ var LogViewer = SuperWidget.extend({
             painel_resumo: () => this.alternar_painel('resumo', botao),
             atualizar_resumo: () => this.carregar_resumo(),
             buscar_grupo: () => this.buscar_grupo(parseInt(botao.dataset.indice, 10)),
+            painel_rastreio: () => this.alternar_painel('rastreio', botao),
+            rastrear: () => this.rastrear(),
+            parar_rastreio: () => this.cancelar_rastreio(),
+            rastrear_grupo: () => this.rastrear_grupo(parseInt(botao.dataset.indice, 10)),
+            abrir_dia: () => this.abrir_dia(botao.dataset.arquivo, parseInt(botao.dataset.linha, 10), botao.dataset.buscar === '1'),
             ir_linha: () => this.selecionar(parseInt(botao.dataset.linha, 10), true),
             baixar: () => this.baixar(),
             parar_busca: () => this.cancelar_busca(),
@@ -1356,6 +1748,15 @@ var LogViewer = SuperWidget.extend({
         }
         if (abrir && nome === 'resumo' && !this.estado.resumo) {
             this.carregar_resumo();
+        }
+        if (abrir && nome === 'rastreio' && !this.estado.rastreio) {
+            this.mostrar_criterio_rastreio(this.criterio_da_busca());
+        }
+    },
+
+    abrir_painel: function (nome) {
+        if (this.raiz.querySelector('[data-painel="' + nome + '"]').hidden) {
+            this.alternar_painel(nome, this.raiz.querySelector('[data-acao="painel_' + nome + '"]'));
         }
     },
 
@@ -1452,6 +1853,20 @@ var LogViewer = SuperWidget.extend({
             indice++;
         }
         return tamanho.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + unidades[indice];
+    },
+
+    // Troca {chave} no texto traduzido pelos valores
+    formatar_texto: function (modelo, valores) {
+        return String(modelo || '').replace(/\{(\w+)\}/g, (inteiro, chave) => (chave in valores ? String(valores[chave]) : inteiro));
+    },
+
+    formatar_dia_curto: function (texto) {
+        const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(texto || ''));
+        if (!partes) {
+            return String(texto || '');
+        }
+        const data = new Date(Number(partes[1]), Number(partes[2]) - 1, Number(partes[3]));
+        return data.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit' });
     },
 
     formatar_data: function (texto) {

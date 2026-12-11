@@ -6,7 +6,7 @@
 
     <groupId>fluig.widget</groupId>
     <artifactId>log_viewer</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
     <packaging>war</packaging>
 
     <name>Log Viewer Fluig</name>

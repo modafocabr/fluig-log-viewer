@@ -17,6 +17,8 @@ O Painel de Controle do Fluig baixa só o `server.log` do dia. Este projeto é u
 
 ![Resumo: linha do tempo e mensagens agrupadas](docs/tela-resumo.png)
 
+![Rastreio: ocorrências por dia nos server.log do período](docs/tela-dias.png)
+
 Os prints usam um log fictício.
 
 ## Recursos
@@ -25,6 +27,7 @@ Os prints usam um log fictício.
 - **Leitura de arquivo grande sem travar**: o servidor indexa as linhas e entrega por páginas; a tela desenha só as linhas visíveis (rolagem virtual). Um `server.log` de 180 MB abre normalmente.
 - **Cores por nível** (ERROR, WARN, DEBUG/TRACE). Linhas de continuação (stack trace, SQL) herdam o nível da entrada.
 - **Resumo de erros**: ERROR e WARN do arquivo numa linha do tempo (a cada 10 minutos) e agrupados pela mensagem, com números e ids ignorados. Mostra quantas vezes cada um aconteceu e a primeira e a última vez. Clique na barra leva ao horário; clique na mensagem busca todas as ocorrências.
+- **Rastrear em vários dias** (botão **Dias**, ou **Rastrear dias** na busca): conta a busca atual nos `server.log` dos últimos 7, 30 ou 90 dias (ou de todos) e mostra as ocorrências por dia, a primeira e a última vez e em quantos dias aconteceu. Serve para saber desde quando um erro aparece. Clique num dia abre aquele arquivo já com a busca; cada mensagem do resumo também tem o botão para rastrear. Sem termo, conta as entradas do nível marcado.
 - **Busca no servidor**: texto ou regex, diferenciando maiúsculas ou não, filtro por nível e por horário (de/até). Resultados numa segunda área, como no glogg, com o trecho achado marcado. Clique leva à linha.
 - **Marcadores**: clique no número da linha ou tecla `M`. Ficam salvos por arquivo no navegador.
 - **Destaques**: regras de texto ou regex que pintam a linha inteira em uma de seis cores. Valem para todos os arquivos.
@@ -55,7 +58,7 @@ O log do servidor tem informação sensível (URLs internas, consultas, dados de
    O resultado fica em cache por 60 segundos, pela assinatura SHA-256 do cookie (o cookie em si não é guardado).
 2. **Só usuário com o papel `admin` vê o log.** Sem sessão válida, a resposta é HTTP 401. Usuário que não é administrador recebe HTTP 403. Em nenhum dos dois casos vai dado de log ou do servidor na resposta.
 3. **Nome de arquivo conferido**: só nomes de log (`.log`, `.csv`, com data opcional), resolvidos dentro da pasta de log do servidor, sem link simbólico e sem `..`.
-4. **Busca protegida**: regex com prazo (uma expressão catastrófica não prende o servidor), no máximo 1000 resultados por chamada e 8 segundos por varredura.
+4. **Busca protegida**: regex com prazo (uma expressão catastrófica não prende o servidor), no máximo 1000 resultados por chamada e 8 segundos por varredura. O rastreio lê um arquivo por vez, com 10 segundos por chamada, e uma linha cuja regex passe de 1 segundo é ignorada (e informada).
 5. **Auditoria**: abrir e baixar um arquivo grava no `server.log` quem foi, com a categoria `log_viewer`.
 6. O `Host` da requisição não é usado para montar URL e o cookie não é gravado em log nem devolvido.
 7. Respostas com `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`.
@@ -103,11 +106,12 @@ Tudo sob `/wcm_log_viewer/api/`, só `GET`, sempre com a checagem de sessão e a
 | Rota | Parâmetros | Devolve |
 | --- | --- | --- |
 | `sessao` | | login do usuário |
-| `arquivos` | | arquivos da pasta de log (nome, tipo, data, tamanho) |
+| `arquivos` | | arquivos da pasta de log (nome, tipo, data, dia do conteúdo, tamanho) |
 | `info` | `arquivo` | total de linhas e tamanho |
 | `linhas` | `arquivo`, `inicio`, `quantidade` (até 2000) | linhas com nível |
 | `busca` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate`, `inicio`, `limite` | resultados e onde continuar |
 | `resumo` | `arquivo` | ERROR/WARN por intervalo e mensagens agrupadas (`completo: false` enquanto ainda analisa; chamar de novo) |
+| `contagem` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate` | total, primeira e última ocorrência (`completo: false` enquanto ainda conta; chamar de novo) |
 | `download` | `arquivo`, `zip` | o arquivo |
 
 ## Estrutura
@@ -126,7 +130,8 @@ log-viewer/
     │   │   ├── IndiceLinhas.java        índice das linhas (incremental)
     │   │   ├── FormatoLog.java          cabeçalho, nível e horário da linha
     │   │   ├── BuscaLog.java            busca com prazo
-│   │   └── ResumoLog.java           linha do tempo e erros agrupados (incremental)
+    │   │   ├── ResumoLog.java           linha do tempo e erros agrupados (incremental)
+    │   │   └── ContagemLog.java         contagem de uma busca por arquivo, para o rastreio (incremental)
     │   ├── resources/
     │   │   ├── application.info
     │   │   ├── view.ftl / edit.ftl
@@ -151,6 +156,7 @@ O script converte os acentos para `\uXXXX` (o Fluig lê `.properties` como ISO-8
 
 - Em cluster, a widget lê só o log do nó que atendeu a requisição.
 - Marcadores e destaques ficam no navegador de quem usa (não são compartilhados).
+- O rastreio lê só os `server.log` que ainda estão na pasta. A primeira passada lê cada arquivo inteiro (cerca de 100 MB por segundo); repetir a mesma busca usa o cache do servidor e, no arquivo do dia, lê só o trecho novo.
 
 ## Licença
 

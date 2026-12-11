@@ -7,6 +7,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -56,14 +57,20 @@ public final class PastaLog {
         public final String nome;
         public final String tipo;
         public final String data;
+        /**
+         * Dia do conteudo, AAAA-MM-DD: a data do nome ou, no server.log atual, o dia da
+         * ultima escrita no fuso do servidor (o mesmo das linhas do log).
+         */
+        public final String dia;
         public final long bytes;
         public final String modificado_em;
         public final boolean atual;
 
-        ArquivoLog(String nome, String tipo, String data, long bytes, String modificado_em, boolean atual) {
+        ArquivoLog(String nome, String tipo, String data, String dia, long bytes, String modificado_em, boolean atual) {
             this.nome = nome;
             this.tipo = tipo;
             this.data = data;
+            this.dia = dia;
             this.bytes = bytes;
             this.modificado_em = modificado_em;
             this.atual = atual;
@@ -89,12 +96,14 @@ public final class PastaLog {
             }
             Matcher data = DATA_NO_NOME.matcher(nome);
             boolean tem_data = data.find();
+            Instant modificado = Instant.ofEpochMilli(arquivo.lastModified());
             lista.add(new ArquivoLog(
                     nome,
                     tipo_do_arquivo(nome),
                     tem_data ? data.group(1) : null,
+                    tem_data ? data.group(1) : modificado.atZone(ZoneId.systemDefault()).toLocalDate().toString(),
                     arquivo.length(),
-                    Instant.ofEpochMilli(arquivo.lastModified()).toString(),
+                    modificado.toString(),
                     !tem_data && nome.endsWith(".log")));
         }
         lista.sort(Comparator.comparing((ArquivoLog item) -> item.modificado_em).reversed());
