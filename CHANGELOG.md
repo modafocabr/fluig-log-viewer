@@ -26,6 +26,8 @@
 - O cache da checagem de admin guardava o resultado mesmo quando a consulta ao `colleague` falhava.
 - Total de linhas e posição lidos juntos (outra requisição podia refazer o índice no meio).
 - Download do arquivo que cresce: o `Content-Length` e a cópia usam o mesmo tamanho. Arquivo que sumiu dá erro em vez de zip vazio.
+- Rolagem até o fim em arquivo grande (acima de ~333 mil linhas, onde a barra fica proporcional): o bloco de linhas passava do fim da área, a rolagem esticava e encolhia e a tela ficava tremendo; a última linha do arquivo também não aparecia. A largura da lista agora só cresce, para a barra horizontal não aparecer e sumir ao passar por linhas longas.
+- Linhas com "…" no fim do arquivo do dia: a última página vinha pela metade enquanto o arquivo crescia e não era pedida de novo.
 - Acompanhar o `server.log` na virada do dia reabre o arquivo novo e continua acompanhando.
 - O total de linhas cresce com qualquer resposta (páginas, busca, resumo) e ao abrir um dia numa linha além do total conhecido.
 - Atualizar a lista de arquivos não reabre o arquivo aberto, a não ser que ele tenha sumido ou virado.

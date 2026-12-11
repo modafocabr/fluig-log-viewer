@@ -281,6 +281,7 @@ var LogViewer = SuperWidget.extend({
         this.estado.resultados = [];
         this.estado.busca = null;
         this.estado.info = null;
+        this.lista_principal.zerar_largura();
         this.estado.marcadores = new Set(this.ler_armazenado(this.chave_marcadores(item), []).filter(Number.isInteger));
         this.limpar_resumo();
         this.elemento('status-busca').textContent = '';
@@ -317,8 +318,13 @@ var LogViewer = SuperWidget.extend({
 
     // O arquivo do dia cresce: qualquer resposta com um total maior atualiza a lista e o rodape
     crescer_total: function (total) {
-        if (!(total > this.estado.total_linhas)) {
+        const antigo = this.estado.total_linhas;
+        if (!(total > antigo)) {
             return;
+        }
+        // A ultima pagina veio pela metade (o arquivo ainda crescia): pede de novo com as linhas novas
+        if (antigo % this.LINHAS_POR_PAGINA !== 0) {
+            this.estado.paginas.delete(Math.floor((antigo - 1) / this.LINHAS_POR_PAGINA));
         }
         this.estado.total_linhas = total;
         if (this.estado.info) {
@@ -374,11 +380,12 @@ var LogViewer = SuperWidget.extend({
             if (estado.arquivo !== arquivo) {
                 return;
             }
+            // Antes de guardar: o crescimento descarta a pagina parcial antiga, nao a que acabou de chegar
+            this.crescer_total(resposta.total_linhas);
             estado.paginas.set(pagina, resposta.linhas || []);
             while (estado.paginas.size > this.MAXIMO_PAGINAS_EM_CACHE) {
                 estado.paginas.delete(estado.paginas.keys().next().value);
             }
-            this.crescer_total(resposta.total_linhas);
             this.lista_principal.desenhar();
         } catch (erro) {
             this.tratar_erro(erro);
@@ -420,8 +427,13 @@ var LogViewer = SuperWidget.extend({
         const rolagem = opcoes.rolagem;
         const espaco = rolagem.querySelector('[data-espaco]');
         const janela = rolagem.querySelector('[data-janela]');
+        let largura_maxima = 0;
         const lista = {
             primeira: 0,
+            zerar_largura: function () {
+                largura_maxima = 0;
+                janela.style.minWidth = '';
+            },
             visiveis: function () {
                 return Math.max(1, Math.ceil(rolagem.clientHeight / altura));
             },
@@ -441,7 +453,7 @@ var LogViewer = SuperWidget.extend({
                 if (!lista.escalada()) {
                     return Math.min(Math.floor(rolagem.scrollTop / altura), Math.max(0, total - 1));
                 }
-                const fracao = lista.limite_rolagem() ? rolagem.scrollTop / lista.limite_rolagem() : 0;
+                const fracao = lista.limite_rolagem() ? Math.min(1, rolagem.scrollTop / lista.limite_rolagem()) : 0;
                 return Math.round(fracao * Math.max(0, total - visiveis));
             },
             desenhar: function () {
@@ -449,7 +461,11 @@ var LogViewer = SuperWidget.extend({
                 const primeira = total ? lista.calcular_primeira() : 0;
                 const ultima = Math.min(total, primeira + lista.visiveis() + 1);
                 lista.primeira = primeira;
-                janela.style.top = (lista.escalada() ? rolagem.scrollTop : primeira * altura) + 'px';
+                // O bloco nunca passa do fim do espaco: se passasse, a rolagem esticaria, o proximo
+                // desenho encolheria o bloco e a tela ficaria tremendo no fim do arquivo
+                const topo = lista.escalada() ? rolagem.scrollTop : primeira * altura;
+                const limite = Math.max(0, espaco.offsetHeight - (ultima - primeira) * altura);
+                janela.style.top = Math.min(topo, limite) + 'px';
                 const fragmento = document.createDocumentFragment();
                 let faltando = false;
                 for (let numero = primeira; numero < ultima; numero++) {
@@ -460,6 +476,12 @@ var LogViewer = SuperWidget.extend({
                     fragmento.appendChild(opcoes.desenhar(item, numero));
                 }
                 janela.replaceChildren(fragmento);
+                // A largura so cresce: se encolhesse ao sair de uma linha longa, a barra horizontal
+                // sumiria, a altura util mudaria e a tela redesenharia em outro ponto
+                if (janela.scrollWidth > largura_maxima) {
+                    largura_maxima = janela.scrollWidth;
+                    janela.style.minWidth = 'max(100%, ' + largura_maxima + 'px)';
+                }
                 if (faltando) {
                     opcoes.pedir(primeira, ultima);
                 }

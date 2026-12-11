@@ -137,6 +137,8 @@
     position: relative;
     height: 100%;
     overflow: auto;
+    /* A lista troca as linhas a cada rolagem: a ancoragem do navegador corrigiria a posicao sozinha */
+    overflow-anchor: none;
     border: 1px solid var(--fs-color-neutral-light-20);
     background-color: var(--fs-color-neutral-light-00);
     font-family: Consolas, "DejaVu Sans Mono", "Courier New", monospace;
