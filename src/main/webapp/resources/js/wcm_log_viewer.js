@@ -25,6 +25,7 @@ var LogViewer = SuperWidget.extend({
     // Destaque com regex roda em cada linha desenhada: texto testado limitado e regra lenta desligada
     TAMANHO_MAXIMO_DESTAQUE: 2000,
     TEMPO_MAXIMO_DESTAQUE_MS: 50,
+    PRAZO_TRAVAMENTO_MS: 15000,
 
     bindings: {
         local: {},
@@ -45,7 +46,8 @@ var LogViewer = SuperWidget.extend({
             pedidos: new Set(),
             selecionada: -1,
             marcadores: new Set(),
-            destaques: this.ler_armazenado('destaques', []),
+            destaques: this.ler_armazenado('destaques', []).filter((regra) => regra && typeof regra.texto === 'string'
+                && regra.texto && /^[1-6]$/.test(String(regra.cor))),
             busca: null,
             resultados: [],
             sequencia_busca: 0,
@@ -72,17 +74,36 @@ var LogViewer = SuperWidget.extend({
     // Uma regex de destaque catastrofica trava a aba a cada abertura, antes de dar tempo de
     // remover. A marca fica gravada ate a tela terminar de desenhar; se ela ainda estiver la
     // na abertura seguinte, a anterior nao terminou e as regras com regex voltam desligadas.
+    // A marca leva o momento e a aba: outra aba abrindo ao mesmo tempo deixa uma marca recente,
+    // que nao conta. So vale como travamento a marca com mais de PRAZO_TRAVAMENTO_MS.
     recuperar_de_travamento: function () {
-        const travou = this.ler_armazenado('abrindo', false) === true;
+        const marca = this.ler_armazenado('abrindo', null);
+        const travou = !!(marca && typeof marca === 'object' && typeof marca.momento === 'number'
+            && Date.now() - marca.momento > this.PRAZO_TRAVAMENTO_MS);
         let desligou = false;
         if (travou) {
+            const antes = this.estado.destaques.length;
             this.estado.destaques = this.estado.destaques.filter((regra) => !regra.regex);
             this.gravar_armazenado('destaques', this.estado.destaques);
-            desligou = true;
+            desligou = this.estado.destaques.length !== antes;
         }
-        this.gravar_armazenado('abrindo', true);
-        window.setTimeout(() => this.gravar_armazenado('abrindo', false), 5000);
+        this.aba = Math.random().toString(36).slice(2);
+        this.gravar_armazenado('abrindo', { momento: Date.now(), aba: this.aba });
+        // Com a aba travada nada disso roda; a marca fica para a proxima abertura
+        window.setTimeout(() => this.apagar_marca_abertura(), 5000);
+        window.addEventListener('pagehide', () => this.apagar_marca_abertura());
         return desligou;
+    },
+
+    apagar_marca_abertura: function () {
+        const marca = this.ler_armazenado('abrindo', null);
+        if (marca && marca.aba === this.aba) {
+            try {
+                window.localStorage.removeItem(this.CHAVE_ARMAZENAMENTO + 'abrindo');
+            } catch (erro) {
+                // sem armazenamento local
+            }
+        }
     },
 
     avisar: function (mensagem) {
@@ -97,6 +118,7 @@ var LogViewer = SuperWidget.extend({
         this.mostrar_info(this.textos.carregando);
         try {
             await this.chamar('sessao');
+            this.elemento('carregando').hidden = true;
             this.elemento('conteudo').hidden = false;
             this.lista_principal.atualizar();
             this.lista_resultados.atualizar();
@@ -115,11 +137,17 @@ var LogViewer = SuperWidget.extend({
             }
         });
         const endereco = this.API + rota + (consulta.toString() ? '?' + consulta.toString() : '');
-        const resposta = await fetch(endereco, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { 'Accept': 'application/json' }
-        });
+        let resposta;
+        try {
+            // O cabecalho X-Log-Viewer prova ao servidor que o pedido saiu desta tela (contra link forjado)
+            resposta = await fetch(endereco, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { 'Accept': 'application/json', 'X-Log-Viewer': '1' }
+            });
+        } catch (erro) {
+            throw { status: 0, codigo: 'rede' };
+        }
         let corpo = null;
         try {
             corpo = await resposta.json();
@@ -133,19 +161,26 @@ var LogViewer = SuperWidget.extend({
                 detalhe: corpo && corpo.detalhe
             };
         }
+        this.elemento('aviso').hidden = true;
         return corpo;
     },
 
     tratar_erro: function (erro) {
         const status = erro && erro.status;
+        const codigo = erro && erro.codigo;
         let mensagem = this.textos.erro_servidor;
         if (status === 401) {
             mensagem = this.textos.nao_autenticado;
         } else if (status === 403) {
             mensagem = this.textos.sem_permissao;
-        } else if (erro && erro.detalhe) {
-            mensagem = this.textos.erro_servidor + ' (' + erro.detalhe + ')';
+        } else if (codigo === 'arquivo_invalido') {
+            mensagem = this.textos.arquivo_indisponivel;
+        } else if (codigo === 'parametro_invalido' || codigo === 'termo_longo' || codigo === 'criterio_vazio') {
+            mensagem = this.textos.pedido_invalido;
+        } else if (codigo === 'interno') {
+            mensagem = this.textos.erro_interno + (erro.detalhe ? ': ' + erro.detalhe : '');
         }
+        this.elemento('carregando').hidden = true;
         if (status === 401 || status === 403) {
             this.elemento('conteudo').hidden = true;
             this.parar_acompanhamento();
@@ -245,16 +280,18 @@ var LogViewer = SuperWidget.extend({
         this.estado.selecionada = -1;
         this.estado.resultados = [];
         this.estado.busca = null;
-        this.estado.marcadores = new Set(this.ler_armazenado('marcadores.' + nome, []));
+        this.estado.info = null;
+        this.estado.marcadores = new Set(this.ler_armazenado(this.chave_marcadores(item), []).filter(Number.isInteger));
         this.limpar_resumo();
         this.elemento('status-busca').textContent = '';
         this.atualizar_marcadores();
+        this.lista_principal.atualizar();
         this.lista_resultados.atualizar();
         this.mostrar_info(this.textos.carregando);
         this.atualizar_botao_acompanhar();
 
         try {
-            const info = await this.chamar('info', { arquivo: nome, abrindo: 1 });
+            const info = await this.chamar('info', { arquivo: nome });
             if (this.estado.arquivo !== item) {
                 return;
             }
@@ -267,8 +304,28 @@ var LogViewer = SuperWidget.extend({
                 this.carregar_resumo();
             }
         } catch (erro) {
-            this.tratar_erro(erro);
+            if (this.estado.arquivo === item) {
+                this.tratar_erro(erro);
+            }
         }
+    },
+
+    // O server.log do dia troca de nome a meia-noite: os marcadores dele ficam presos ao dia
+    chave_marcadores: function (item) {
+        return item.atual && item.dia ? 'marcadores.' + item.nome + '.' + item.dia : 'marcadores.' + item.nome;
+    },
+
+    // O arquivo do dia cresce: qualquer resposta com um total maior atualiza a lista e o rodape
+    crescer_total: function (total) {
+        if (!(total > this.estado.total_linhas)) {
+            return;
+        }
+        this.estado.total_linhas = total;
+        if (this.estado.info) {
+            this.estado.info.total_linhas = total;
+        }
+        this.mostrar_info_arquivo();
+        this.lista_principal.atualizar();
     },
 
     mostrar_info_arquivo: function () {
@@ -276,7 +333,8 @@ var LogViewer = SuperWidget.extend({
         if (!info) {
             return;
         }
-        this.mostrar_info(this.formatar_numero(info.total_linhas) + ' ' + this.textos.linhas + ' · ' + this.formatar_tamanho(info.bytes));
+        const rotulo = info.total_linhas === 1 ? this.textos.linha_um : this.textos.linhas;
+        this.mostrar_info(this.formatar_numero(info.total_linhas) + ' ' + rotulo + ' · ' + this.formatar_tamanho(info.bytes));
     },
 
     mostrar_info: function (texto) {
@@ -320,9 +378,7 @@ var LogViewer = SuperWidget.extend({
             while (estado.paginas.size > this.MAXIMO_PAGINAS_EM_CACHE) {
                 estado.paginas.delete(estado.paginas.keys().next().value);
             }
-            if (resposta.total_linhas > estado.total_linhas) {
-                estado.total_linhas = resposta.total_linhas;
-            }
+            this.crescer_total(resposta.total_linhas);
             this.lista_principal.desenhar();
         } catch (erro) {
             this.tratar_erro(erro);
@@ -527,8 +583,16 @@ var LogViewer = SuperWidget.extend({
         let posicao = 0;
         let achado;
         let voltas = 0;
-        while ((achado = padrao.exec(texto)) !== null && voltas < 200) {
+        const inicio = performance.now();
+        // A regex roda so no comeco da linha (linha gigante com regex ruim trava a aba)
+        const trecho = texto.length > this.TAMANHO_MAXIMO_DESTAQUE ? texto.slice(0, this.TAMANHO_MAXIMO_DESTAQUE) : texto;
+        while ((achado = padrao.exec(trecho)) !== null && voltas < 200) {
             voltas++;
+            if (performance.now() - inicio > this.TEMPO_MAXIMO_DESTAQUE_MS) {
+                // Regex lenta no navegador: para de marcar nesta busca (o servidor ja achou as linhas)
+                this.estado.busca.padrao = null;
+                break;
+            }
             if (achado[0].length === 0) {
                 padrao.lastIndex++;
                 continue;
@@ -593,13 +657,14 @@ var LogViewer = SuperWidget.extend({
             'm': () => this.alternar_marcador(atual),
             ']': () => this.navegar_marcador(1),
             '[': () => this.navegar_marcador(-1),
-            'n': () => this.navegar_resultado(1),
-            'N': () => this.navegar_resultado(-1),
+            'n': () => this.navegar_resultado(evento.shiftKey ? -1 : 1),
             'f': () => this.alternar_acompanhamento(),
             'g': () => this.elemento('ir-linha').focus(),
             '/': () => this.elemento('termo').focus()
         };
-        const acao = acoes[evento.key];
+        // Com Caps Lock a tecla vem maiuscula: n com Shift volta, as outras valem igual
+        const tecla = evento.key.length === 1 ? evento.key.toLowerCase() : evento.key;
+        const acao = acoes[tecla];
         if (acao) {
             evento.preventDefault();
             acao();
@@ -640,7 +705,7 @@ var LogViewer = SuperWidget.extend({
 
     salvar_marcadores: function () {
         if (this.estado.arquivo) {
-            this.gravar_armazenado('marcadores.' + this.estado.arquivo.nome, Array.from(this.estado.marcadores));
+            this.gravar_armazenado(this.chave_marcadores(this.estado.arquivo), Array.from(this.estado.marcadores));
         }
     },
 
@@ -768,7 +833,8 @@ var LogViewer = SuperWidget.extend({
             const item = document.createElement('li');
             const amostra = document.createElement('span');
             amostra.className = 'lv-amostra lv-cor-' + regra.cor;
-            amostra.setAttribute('aria-label', this.textos.cor + ' ' + regra.cor);
+            const opcao = this.elemento('destaque-cor').querySelector('option[value="' + regra.cor + '"]');
+            amostra.setAttribute('aria-label', opcao ? opcao.textContent : this.textos.cor + ' ' + regra.cor);
             const texto = document.createElement('code');
             texto.textContent = regra.texto + (regra.regex ? '  (regex)' : '');
             const remover = document.createElement('button');
@@ -796,6 +862,10 @@ var LogViewer = SuperWidget.extend({
         }
         this.cancelar_busca();
         const criterio = this.criterio_da_busca();
+        if (!criterio.termo && !criterio.niveis.length && !criterio.de && !criterio.ate) {
+            this.elemento('status-busca').textContent = this.textos.busca_sem_criterio;
+            return;
+        }
         const parametros = Object.assign(this.parametros_do_criterio(criterio), {
             arquivo: this.estado.arquivo.nome,
             limite: this.RESULTADOS_POR_PEDIDO
@@ -809,6 +879,7 @@ var LogViewer = SuperWidget.extend({
 
         let proxima = 0;
         let varridas = 0;
+        let ignoradas = 0;
         let motivo = 'fim';
         try {
             while (proxima >= 0) {
@@ -819,7 +890,12 @@ var LogViewer = SuperWidget.extend({
                 }
                 Array.prototype.push.apply(this.estado.resultados, resposta.resultados || []);
                 varridas += resposta.linhas_varridas || 0;
+                ignoradas += resposta.linhas_ignoradas || 0;
                 proxima = resposta.proxima_linha;
+                // Nivel e horario da entrada em que o pedido parou: a continuacao seguinte herda
+                parametros.estado_nivel = resposta.estado_nivel;
+                parametros.estado_minuto = resposta.estado_minuto;
+                this.crescer_total(resposta.total_linhas);
                 this.lista_resultados.atualizar();
                 this.mostrar_progresso_busca(varridas, resposta.total_linhas);
                 if (this.estado.resultados.length >= this.MAXIMO_RESULTADOS) {
@@ -833,8 +909,9 @@ var LogViewer = SuperWidget.extend({
                 return;
             }
             if (erro && erro.codigo === 'regex_invalida') {
-                this.elemento('status-busca').textContent = this.textos.regex_invalida + (erro.detalhe ? ' (' + erro.detalhe + ')' : '');
+                this.elemento('status-busca').textContent = this.textos.regex_invalida + (erro.detalhe ? ': ' + erro.detalhe : '');
             } else {
+                this.elemento('status-busca').textContent = this.texto_resultados();
                 this.tratar_erro(erro);
             }
             this.estado_busca(false);
@@ -844,8 +921,16 @@ var LogViewer = SuperWidget.extend({
             return;
         }
         this.estado_busca(false);
-        const quantidade = this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados;
-        this.elemento('status-busca').textContent = quantidade + ' · ' + (motivo === 'limite' ? this.textos.busca_limite : this.textos.busca_fim);
+        let texto = this.texto_resultados() + ' · ' + (motivo === 'limite' ? this.textos.busca_limite : this.textos.busca_fim);
+        if (ignoradas) {
+            texto += ' · ' + this.formatar_texto(this.textos.rastreio_ignoradas, { total: this.formatar_numero(ignoradas) });
+        }
+        this.elemento('status-busca').textContent = texto;
+    },
+
+    texto_resultados: function () {
+        const quantidade = this.estado.resultados.length;
+        return this.formatar_numero(quantidade) + ' ' + (quantidade === 1 ? this.textos.resultado : this.textos.resultados);
     },
 
     criterio_da_busca: function () {
@@ -875,7 +960,8 @@ var LogViewer = SuperWidget.extend({
             termo: criterio.termo,
             regex: criterio.regex ? 1 : '',
             maiusculas: criterio.maiusculas ? 1 : '',
-            niveis: criterio.niveis.join(','),
+            // TRACE nao tem caixa propria: vai junto com DEBUG
+            niveis: criterio.niveis.concat(criterio.niveis.indexOf('DEBUG') >= 0 ? ['TRACE'] : []).join(','),
             de: criterio.de,
             ate: criterio.ate
         };
@@ -885,7 +971,7 @@ var LogViewer = SuperWidget.extend({
         if (this.elemento('botao-buscar').disabled) {
             this.estado.sequencia_busca++;
             this.estado_busca(false);
-            this.elemento('status-busca').textContent = this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados + ' · ' + this.textos.busca_parada;
+            this.elemento('status-busca').textContent = this.texto_resultados() + ' · ' + this.textos.busca_parada;
         }
     },
 
@@ -896,8 +982,7 @@ var LogViewer = SuperWidget.extend({
 
     mostrar_progresso_busca: function (varridas, total) {
         const percentual = total ? Math.min(100, Math.round((varridas / total) * 100)) : 100;
-        this.elemento('status-busca').textContent = this.textos.buscando + ' ' + percentual + '% · '
-            + this.formatar_numero(this.estado.resultados.length) + ' ' + this.textos.resultados;
+        this.elemento('status-busca').textContent = this.textos.buscando + ' ' + percentual + '% · ' + this.texto_resultados();
     },
 
     /** Mesma busca no navegador, so para marcar o trecho achado. Regex invalida aqui so desliga a marca. */
@@ -970,6 +1055,7 @@ var LogViewer = SuperWidget.extend({
                 if (sequencia !== this.estado.sequencia_resumo || this.estado.arquivo !== arquivo) {
                     return;
                 }
+                this.crescer_total(resposta.total_linhas);
                 const percentual = resposta.total_linhas
                     ? Math.min(99, Math.floor(resposta.linhas_processadas * 100 / resposta.total_linhas))
                     : 0;
@@ -1137,7 +1223,7 @@ var LogViewer = SuperWidget.extend({
             botao.dataset.arquivo = arquivo;
         }
         botao.dataset.linha = String(linha);
-        botao.title = dica + ' (' + this.textos.linha + ' ' + (linha + 1) + ')';
+        botao.title = dica + ' (' + this.textos.linha.toLowerCase() + ' ' + (linha + 1) + ')';
         botao.textContent = minuto >= 0 ? this.formatar_minuto(minuto) : String(linha + 1);
         celula.appendChild(botao);
         return celula;
@@ -1280,7 +1366,7 @@ var LogViewer = SuperWidget.extend({
             }
             this.estado_rastreio(false);
             if (erro && erro.codigo === 'regex_invalida') {
-                status.textContent = this.textos.regex_invalida + (erro.detalhe ? ' (' + erro.detalhe + ')' : '');
+                status.textContent = this.textos.regex_invalida + (erro.detalhe ? ': ' + erro.detalhe : '');
             } else if (erro && erro.status === 400 && erro.codigo === 'arquivo_invalido') {
                 // O arquivo sumiu da pasta durante o rastreio: mostra o que ja foi contado
                 status.textContent = this.texto_rastreio();
@@ -1313,6 +1399,32 @@ var LogViewer = SuperWidget.extend({
         this.raiz.querySelector('[data-acao="parar_rastreio"]').disabled = !ativo;
     },
 
+    // Botao Atualizar lista: so reabre se o arquivo aberto sumiu ou foi trocado (rotacao)
+    recarregar_lista: async function () {
+        try {
+            const lista = await this.chamar('arquivos');
+            const aberto = this.estado.arquivo;
+            this.atualizar_lista_arquivos(lista.arquivos);
+            const novo = aberto && this.estado.arquivos.find((item) => item.nome === aberto.nome);
+            if (!novo) {
+                const padrao = this.arquivo_padrao();
+                if (padrao) {
+                    this.elemento('arquivo').value = padrao;
+                    await this.abrir_arquivo(padrao);
+                }
+                return;
+            }
+            if (novo.dia !== aberto.dia) {
+                await this.abrir_arquivo(novo.nome);
+            } else {
+                // Mesmo arquivo: guarda os dados novos (tamanho) sem perder a posicao
+                this.estado.arquivo = novo;
+            }
+        } catch (erro) {
+            this.tratar_erro(erro);
+        }
+    },
+
     // Troca a lista de arquivos sem reabrir o arquivo aberto
     atualizar_lista_arquivos: function (arquivos) {
         if (!Array.isArray(arquivos)) {
@@ -1329,7 +1441,7 @@ var LogViewer = SuperWidget.extend({
     mostrar_criterio_rastreio: function (criterio) {
         const partes = [];
         if (criterio.termo) {
-            partes.push('"' + criterio.termo + '"' + (criterio.regex ? ' (regex)' : '') + (criterio.maiusculas ? ' (Aa)' : ''));
+            partes.push('"' + criterio.termo + '"' + (criterio.regex ? ' (regex)' : '') + (criterio.maiusculas ? ' (' + this.textos.maiusculas + ')' : ''));
         }
         partes.push(criterio.niveis.length ? criterio.niveis.join(', ') : this.textos.todos_niveis);
         if (criterio.de || criterio.ate) {
@@ -1351,7 +1463,7 @@ var LogViewer = SuperWidget.extend({
             const total = com_ocorrencia.reduce((soma, contagem) => soma + contagem.total, 0);
             const primeira = com_ocorrencia[0];
             const ultima = com_ocorrencia[com_ocorrencia.length - 1];
-            texto = this.formatar_texto(this.textos.rastreio_resumo, {
+            texto = this.formatar_texto(total === 1 ? this.textos.rastreio_resumo_um : this.textos.rastreio_resumo, {
                 total: this.formatar_numero(total),
                 dias: this.formatar_numero(dias_com_ocorrencia.size),
                 arquivos: this.formatar_numero(dias.size)
@@ -1429,7 +1541,7 @@ var LogViewer = SuperWidget.extend({
             barra.dataset.arquivo = valor.contagem.item.nome;
             barra.dataset.linha = String(valor.contagem.primeira_linha);
             barra.dataset.buscar = '1';
-            const rotulo = this.formatar_texto(this.textos.rastreio_barra, {
+            const rotulo = this.formatar_texto(valor.total === 1 ? this.textos.rastreio_barra_um : this.textos.rastreio_barra, {
                 dia: this.formatar_data(dia),
                 total: this.formatar_numero(valor.total)
             });
@@ -1455,7 +1567,7 @@ var LogViewer = SuperWidget.extend({
             if (indice % passo !== 0 && !ultimo_dia) {
                 return;
             }
-            if (!ultimo_dia && dias.length - 1 - indice < passo / 2) {
+            if (!ultimo_dia && dias.length - 1 - indice < passo) {
                 return;
             }
             const marca = document.createElement('span');
@@ -1512,6 +1624,20 @@ var LogViewer = SuperWidget.extend({
             this.elemento('arquivo').value = nome;
             await this.abrir_arquivo(nome);
             if (!this.estado.arquivo || this.estado.arquivo.nome !== nome) {
+                return;
+            }
+        }
+        if (linha >= this.estado.total_linhas) {
+            // O arquivo cresceu depois da abertura: busca o total novo antes de ir para a linha
+            const arquivo = this.estado.arquivo;
+            try {
+                const info = await this.chamar('info', { arquivo: nome });
+                if (this.estado.arquivo !== arquivo) {
+                    return;
+                }
+                this.crescer_total(info.total_linhas);
+            } catch (erro) {
+                this.tratar_erro(erro);
                 return;
             }
         }
@@ -1573,6 +1699,24 @@ var LogViewer = SuperWidget.extend({
             if (this.estado.arquivo !== arquivo || !this.estado.acompanhando) {
                 return;
             }
+            const geracao_anterior = this.estado.info && this.estado.info.geracao;
+            if (geracao_anterior !== undefined && geracao_anterior !== null && info.geracao !== geracao_anterior) {
+                // O arquivo virou (rotacao da meia-noite): reabre o novo e continua acompanhando
+                const lista = await this.chamar('arquivos');
+                if (this.estado.arquivo !== arquivo || !this.estado.acompanhando) {
+                    return;
+                }
+                this.atualizar_lista_arquivos(lista.arquivos);
+                if (!this.estado.arquivos.some((item) => item.nome === arquivo.nome)) {
+                    this.parar_acompanhamento();
+                    return;
+                }
+                await this.abrir_arquivo(arquivo.nome);
+                if (this.estado.arquivo && this.estado.arquivo.atual) {
+                    this.iniciar_acompanhamento();
+                }
+                return;
+            }
             const anterior = this.estado.total_linhas;
             if (info.total_linhas !== anterior) {
                 // A ultima pagina pode ter ganhado linhas: pede de novo
@@ -1585,6 +1729,8 @@ var LogViewer = SuperWidget.extend({
                 this.mostrar_info_arquivo();
                 this.lista_principal.atualizar();
                 this.ir_para_fim();
+            } else {
+                this.estado.info = info;
             }
         } catch (erro) {
             this.parar_acompanhamento();
@@ -1604,14 +1750,22 @@ var LogViewer = SuperWidget.extend({
     // Download
     // ------------------------------------------------------------------
 
-    baixar: function () {
+    // O link de download nao manda cabecalho: o servidor entrega um token de uso unico antes
+    baixar: async function () {
         if (!this.estado.arquivo) {
             return;
         }
-        const consulta = new URLSearchParams({ arquivo: this.estado.arquivo.nome, zip: '1' });
+        const nome = this.estado.arquivo.nome;
+        let preparo;
+        try {
+            preparo = await this.chamar('preparar_download', { arquivo: nome, zip: 1 });
+        } catch (erro) {
+            this.tratar_erro(erro);
+            return;
+        }
         const link = document.createElement('a');
-        link.href = this.API + 'download?' + consulta.toString();
-        link.download = this.estado.arquivo.nome + '.zip';
+        link.href = this.API + 'download?' + new URLSearchParams({ token: preparo.token }).toString();
+        link.download = nome + '.zip';
         link.rel = 'noopener';
         document.body.appendChild(link);
         link.click();
@@ -1666,7 +1820,7 @@ var LogViewer = SuperWidget.extend({
         this.elemento('rolagem-resultados').addEventListener('keydown', (evento) => {
             if (evento.key === 'n' || evento.key === 'N') {
                 evento.preventDefault();
-                this.navegar_resultado(evento.key === 'n' ? 1 : -1);
+                this.navegar_resultado(evento.shiftKey ? -1 : 1);
             }
         });
 
@@ -1697,6 +1851,7 @@ var LogViewer = SuperWidget.extend({
         const numero = parseInt(linha.dataset.linha, 10);
         if (linha.classList.contains('lv-resultado')) {
             this.selecionar(numero, true);
+            this.elemento('rolagem-principal').focus({ preventScroll: true });
             return;
         }
         if (alvo.closest('.lv-numero')) {
@@ -1708,7 +1863,7 @@ var LogViewer = SuperWidget.extend({
 
     executar_acao: function (acao, botao) {
         const acoes = {
-            atualizar_lista: () => this.carregar_arquivos().catch((erro) => this.tratar_erro(erro)),
+            atualizar_lista: () => this.recarregar_lista(),
             acompanhar: () => this.alternar_acompanhamento(),
             painel_marcadores: () => this.alternar_painel('marcadores', botao),
             painel_destaques: () => this.alternar_painel('destaques', botao),
@@ -1749,8 +1904,13 @@ var LogViewer = SuperWidget.extend({
         if (abrir && nome === 'resumo' && !this.estado.resumo) {
             this.carregar_resumo();
         }
-        if (abrir && nome === 'rastreio' && !this.estado.rastreio) {
-            this.mostrar_criterio_rastreio(this.criterio_da_busca());
+        if (abrir && nome === 'rastreio' && !this.estado.rastreio
+            && this.raiz.querySelector('[data-acao="parar_rastreio"]').disabled) {
+            const criterio = this.criterio_da_busca();
+            this.mostrar_criterio_rastreio(criterio);
+            this.elemento('rastreio-status').textContent = !criterio.termo && !criterio.niveis.length
+                ? this.textos.rastreio_sem_criterio
+                : '';
         }
     },
 
@@ -1768,18 +1928,32 @@ var LogViewer = SuperWidget.extend({
         const mover = (evento) => {
             this.definir_altura(altura_inicial + (evento.clientY - inicio_y));
         };
+        // A captura manda os eventos ao divisor mesmo com o ponteiro fora da janela
+        let arrastando = false;
         const soltar = () => {
-            document.removeEventListener('pointermove', mover);
-            document.removeEventListener('pointerup', soltar);
+            if (!arrastando) {
+                return;
+            }
+            arrastando = false;
             this.gravar_armazenado('altura', area.offsetHeight);
         };
         divisor.addEventListener('pointerdown', (evento) => {
             evento.preventDefault();
             inicio_y = evento.clientY;
             altura_inicial = area.offsetHeight;
-            document.addEventListener('pointermove', mover);
-            document.addEventListener('pointerup', soltar);
+            arrastando = true;
+            if (divisor.setPointerCapture) {
+                divisor.setPointerCapture(evento.pointerId);
+            }
         });
+        divisor.addEventListener('pointermove', (evento) => {
+            if (arrastando) {
+                mover(evento);
+            }
+        });
+        divisor.addEventListener('pointerup', soltar);
+        divisor.addEventListener('pointercancel', soltar);
+        divisor.addEventListener('lostpointercapture', soltar);
         divisor.addEventListener('keydown', (evento) => {
             if (evento.key === 'ArrowUp' || evento.key === 'ArrowDown') {
                 evento.preventDefault();
@@ -1821,8 +1995,16 @@ var LogViewer = SuperWidget.extend({
 
     ler_armazenado: function (chave, padrao) {
         try {
-            const valor = window.localStorage.getItem(this.CHAVE_ARMAZENAMENTO + chave);
-            return valor === null ? padrao : JSON.parse(valor);
+            const texto = window.localStorage.getItem(this.CHAVE_ARMAZENAMENTO + chave);
+            if (texto === null) {
+                return padrao;
+            }
+            const valor = JSON.parse(texto);
+            // Valor de outra versao (ou mexido a mao) com tipo diferente do esperado: usa o padrao
+            if (padrao !== null && (Array.isArray(padrao) !== Array.isArray(valor) || typeof padrao !== typeof valor)) {
+                return padrao;
+            }
+            return valor;
         } catch (erro) {
             return padrao;
         }

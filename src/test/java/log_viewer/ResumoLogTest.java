@@ -150,6 +150,21 @@ class ResumoLogTest {
     }
 
     @Test
+    void arquivoTrocadoPorUmMaiorComecaDeNovo() throws Exception {
+        ResumoLog resumo = resumir();
+        StringBuilder novo = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            novo.append("2026-12-11 00:00:01,000 WARN  [a.Y] (t1) novo dia ").append(i).append('\n');
+        }
+        Files.delete(arquivo);
+        Files.write(arquivo, novo.toString().getBytes(StandardCharsets.UTF_8));
+        assertTrue(Files.size(arquivo) > LOG.length());
+        assertTrue(resumo.atualizar(IndiceLinhas.de(arquivo), 5000));
+        assertEquals(0, resumo.total_erros());
+        assertEquals(40, resumo.total_avisos());
+    }
+
+    @Test
     void arquivoRecriadoComecaDeNovo() throws Exception {
         ResumoLog resumo = resumir();
         Files.write(arquivo, "2026-12-11 00:00:01,000 WARN  [a.Y] (t1) novo dia\n".getBytes(StandardCharsets.UTF_8));

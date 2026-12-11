@@ -81,6 +81,20 @@ class IndiceLinhasTest {
     }
 
     @Test
+    void refaz_quando_o_arquivo_e_trocado_por_um_maior() throws Exception {
+        Path arquivo = escrever("r.log", "2026-12-10 23:59:00,000 INFO  [a] (t) dia velho\n");
+        assertEquals(1, IndiceLinhas.de(arquivo).total_linhas());
+        // Rotacao: o arquivo do dia vira outro e nasce um novo, ja maior que o antigo
+        Files.delete(arquivo);
+        escrever("r.log", "2026-12-11 00:00:00,000 INFO  [a] (t) dia novo 1\n"
+                + "2026-12-11 00:00:01,000 INFO  [a] (t) dia novo 2\n"
+                + "2026-12-11 00:00:02,000 INFO  [a] (t) dia novo 3\n");
+        IndiceLinhas indice = IndiceLinhas.de(arquivo);
+        assertEquals(3, indice.total_linhas());
+        assertEquals("2026-12-11 00:00:00,000 INFO  [a] (t) dia novo 1", indice.ler(0, 1).get(0));
+    }
+
+    @Test
     void corta_linha_muito_longa() throws Exception {
         String longa = "x".repeat(IndiceLinhas.TAMANHO_MAXIMO_LINHA + 500);
         Path arquivo = escrever("e.log", longa + "\ncurta\n");

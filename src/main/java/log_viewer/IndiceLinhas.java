@@ -13,6 +13,8 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Indice do inicio de cada linha de um arquivo de log, para ler qualquer trecho sem
@@ -21,8 +23,8 @@ import java.util.Map;
  * Linha termina so em '\n' (o '\r' antes dele e removido). A busca usa a mesma regra,
  * entao o numero de linha e sempre o mesmo nas duas.
  *
- * O server.log do dia cresce: o indice continua de onde parou. Se o arquivo encolher
- * (rotacao), o indice e refeito.
+ * O server.log do dia cresce: o indice continua de onde parou. Se o arquivo for trocado
+ * (rotacao a meia-noite) ou encolher, o indice e refeito.
  */
 public final class IndiceLinhas {
 
@@ -30,6 +32,9 @@ public final class IndiceLinhas {
     private static final int TAMANHO_BLOCO = 1024 * 1024;
     public static final int TAMANHO_MAXIMO_LINHA = 8000;
     public static final String MARCA_CORTE = " [...]";
+    /** Varredura acima disso espera a vez: no maximo duas ao mesmo tempo (arquivos de 180 MB). */
+    private static final long VARREDURA_GRANDE = 16L * 1024 * 1024;
+    private static final Semaphore VARREDURAS_GRANDES = new Semaphore(2);
 
     private static final Map<String, IndiceLinhas> CACHE = new LinkedHashMap<String, IndiceLinhas>(8, 0.75f, true) {
         private static final long serialVersionUID = 1L;
@@ -47,6 +52,13 @@ public final class IndiceLinhas {
     private long tamanho;
     /** O ultimo byte varrido foi '\n': a proxima linha comeca em bytes_varridos quando o arquivo crescer. */
     private boolean linha_pendente;
+    private final IdentidadeArquivo identidade = new IdentidadeArquivo();
+    /**
+     * Muda cada vez que o indice e refeito do zero (arquivo trocado na rotacao). A tela
+     * compara com o valor anterior para saber que as linhas que ela tem nao valem mais.
+     */
+    private static final AtomicLong GERACOES = new AtomicLong();
+    private long geracao = GERACOES.incrementAndGet();
 
     private IndiceLinhas(Path arquivo) {
         this.arquivo = arquivo;
@@ -74,8 +86,12 @@ public final class IndiceLinhas {
     }
 
     public synchronized void atualizar() throws IOException {
+        boolean mesmo_arquivo = identidade.conferir(arquivo);
         long tamanho_atual = Files.size(arquivo);
-        if (tamanho_atual < bytes_varridos) {
+        if (!mesmo_arquivo || tamanho_atual < bytes_varridos) {
+            if (bytes_varridos > 0) {
+                geracao = GERACOES.incrementAndGet();
+            }
             inicios = new long[1024];
             quantidade_inicios = 0;
             bytes_varridos = 0;
@@ -88,6 +104,10 @@ public final class IndiceLinhas {
             if (linha_pendente) {
                 adicionar_inicio(bytes_varridos);
                 linha_pendente = false;
+            }
+            boolean grande = tamanho_atual - bytes_varridos > VARREDURA_GRANDE;
+            if (grande) {
+                VARREDURAS_GRANDES.acquireUninterruptibly();
             }
             try (FileChannel canal = FileChannel.open(arquivo, StandardOpenOption.READ)) {
                 ByteBuffer bloco = ByteBuffer.allocate(TAMANHO_BLOCO);
@@ -113,6 +133,10 @@ public final class IndiceLinhas {
                     posicao += limite;
                 }
                 bytes_varridos = posicao;
+            } finally {
+                if (grande) {
+                    VARREDURAS_GRANDES.release();
+                }
             }
         }
         tamanho = tamanho_atual;
@@ -133,9 +157,29 @@ public final class IndiceLinhas {
         return tamanho;
     }
 
-    /** Posicao em bytes do inicio da linha (0 = primeira). */
-    public synchronized long inicio_da_linha(int linha) {
-        return inicios[linha];
+    /** Total de linhas, tamanho e inicio de uma linha, lidos juntos. */
+    public static final class Retrato {
+        public final int total_linhas;
+        public final long tamanho;
+        /** -1 se a linha nao existe. */
+        public final long inicio_linha;
+        public final long geracao;
+
+        Retrato(int total_linhas, long tamanho, long inicio_linha, long geracao) {
+            this.total_linhas = total_linhas;
+            this.tamanho = tamanho;
+            this.inicio_linha = inicio_linha;
+            this.geracao = geracao;
+        }
+    }
+
+    /**
+     * Retrato coerente do indice: outra requisicao pode refazer o indice (rotacao) entre
+     * duas leituras separadas, e o total de uma nao bateria com a posicao da outra.
+     */
+    public synchronized Retrato retrato(int linha) {
+        long inicio = linha >= 0 && linha < quantidade_inicios ? inicios[linha] : -1;
+        return new Retrato(quantidade_inicios, tamanho, inicio, geracao);
     }
 
     /** Linhas [inicio, inicio + quantidade), cortadas em TAMANHO_MAXIMO_LINHA caracteres. */
@@ -170,9 +214,21 @@ public final class IndiceLinhas {
         int bytes_lidos = (int) Math.min(tamanho_linha, (long) TAMANHO_MAXIMO_LINHA * 4);
         byte[] bytes = new byte[bytes_lidos];
         leitor.seek(comeco);
-        leitor.readFully(bytes);
+        // O arquivo pode ter encolhido (rotacao) depois do indice: le o que houver
+        int total_lido = 0;
+        while (total_lido < bytes_lidos) {
+            int lidos = leitor.read(bytes, total_lido, bytes_lidos - total_lido);
+            if (lidos < 0) {
+                break;
+            }
+            total_lido += lidos;
+        }
+        if (total_lido < bytes_lidos) {
+            bytes = Arrays.copyOf(bytes, total_lido);
+            tamanho_linha = total_lido;
+        }
         int fim = bytes.length;
-        boolean cortada = bytes_lidos < tamanho_linha;
+        boolean cortada = bytes.length < tamanho_linha;
         if (!cortada) {
             if (fim > 0 && bytes[fim - 1] == '\n') {
                 fim--;

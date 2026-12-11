@@ -26,8 +26,15 @@ public final class BuscaLog {
     /** Bytes de uma linha usados na comparacao; o resto e ignorado. */
     private static final int BYTES_MAXIMOS_LINHA = 64 * 1024;
     private static final int TAMANHO_TEXTO_RESULTADO = 2000;
+    /** Uma linha cuja regex passa disso e ignorada (e contada em linhas_ignoradas). */
+    static final long PRAZO_POR_LINHA_NS = 1_000_000_000L;
+    /** Quantas linhas olhar para tras atras do cabecalho, quando o estado nao vem no pedido. */
+    static final int LINHAS_ATRAS_DO_CABECALHO = 3000;
 
-    /** O que procurar. termo vazio = so os filtros de nivel e horario. */
+    /**
+     * O que procurar. Sem termo, so as linhas de cabecalho (entradas) que passam nos
+     * filtros de nivel e horario: as de continuacao (stack trace, SQL) ficam de fora.
+     */
     public static final class Criterio {
         public String termo = "";
         public boolean regex;
@@ -38,6 +45,11 @@ public final class BuscaLog {
         public int linha_inicial;
         public int limite = 200;
         public long prazo_ms = 8000;
+        /**
+         * Nivel e minuto da entrada em que linha_inicial cai, devolvidos pelo pedido anterior.
+         * Null: procurado para tras no arquivo.
+         */
+        public FormatoLog.Estado estado_inicial;
     }
 
     public static final class Resultado {
@@ -58,6 +70,10 @@ public final class BuscaLog {
         public int proxima_linha = -1;
         public int linhas_varridas;
         public String parou_por;
+        /** Linhas em que a regex passou do prazo por linha (ficaram de fora). */
+        public int linhas_ignoradas;
+        /** Nivel e minuto em vigor em proxima_linha, para mandar no proximo pedido. */
+        public FormatoLog.Estado estado_final = FormatoLog.Estado.DESCONHECIDO;
     }
 
     /** Erro de regex escrita pelo usuario: vira HTTP 400. */
@@ -96,20 +112,34 @@ public final class BuscaLog {
         }
     }
 
+    /** Para o pedido na linha atual (prazo do pedido acabou no meio dela). */
+    private static final class Parar extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Parar() {
+            super("parar", null, false, false);
+        }
+    }
+
     public static Resposta buscar(Path arquivo, IndiceLinhas indice, Criterio criterio) throws IOException {
         Resposta resposta = new Resposta();
         Pattern padrao = compilar(criterio);
-        int total = indice.total_linhas();
+        IndiceLinhas.Retrato retrato = indice.retrato(criterio.linha_inicial);
+        int total = retrato.total_linhas;
         int limite = Math.max(1, Math.min(criterio.limite, LIMITE_MAXIMO));
-        if (criterio.linha_inicial < 0 || criterio.linha_inicial >= total) {
+        if (criterio.linha_inicial < 0 || retrato.inicio_linha < 0) {
             resposta.parou_por = "fim";
             return resposta;
         }
 
         long prazo = System.nanoTime() + criterio.prazo_ms * 1_000_000L;
-        FormatoLog.Estado estado = indice.estado_antes_de(criterio.linha_inicial, 500);
-        long posicao = indice.inicio_da_linha(criterio.linha_inicial);
-        long fim_arquivo = indice.tamanho();
+        FormatoLog.Estado estado = criterio.estado_inicial != null
+                ? criterio.estado_inicial
+                : (criterio.linha_inicial > 0
+                    ? indice.estado_antes_de(criterio.linha_inicial, LINHAS_ATRAS_DO_CABECALHO)
+                    : FormatoLog.Estado.DESCONHECIDO);
+        long posicao = retrato.inicio_linha;
+        long fim_arquivo = retrato.tamanho;
         int numero = criterio.linha_inicial;
 
         byte[] linha = new byte[BYTES_MAXIMOS_LINHA];
@@ -136,20 +166,22 @@ public final class BuscaLog {
                         }
                         continue;
                     }
-                    estado = avaliar(linha, tamanho_linha, linha_cortada, numero, estado, padrao, criterio, prazo, resposta);
+                    FormatoLog.Estado novo;
+                    try {
+                        novo = avaliar(linha, tamanho_linha, linha_cortada, numero, estado, padrao, criterio, prazo, resposta);
+                    } catch (Parar parar) {
+                        return parar_em(resposta, numero, total, estado, "prazo");
+                    }
+                    estado = novo;
                     numero++;
                     resposta.linhas_varridas++;
                     tamanho_linha = 0;
                     linha_cortada = false;
                     if (resposta.resultados.size() >= limite) {
-                        resposta.proxima_linha = numero < total ? numero : -1;
-                        resposta.parou_por = numero < total ? "limite" : "fim";
-                        return resposta;
+                        return parar_em(resposta, numero, total, estado, "limite");
                     }
-                    if ((numero & 0x3FF) == 0 && System.nanoTime() > prazo) {
-                        resposta.proxima_linha = numero < total ? numero : -1;
-                        resposta.parou_por = numero < total ? "prazo" : "fim";
-                        return resposta;
+                    if (System.nanoTime() > prazo) {
+                        return parar_em(resposta, numero, total, estado, "prazo");
                     }
                 }
                 posicao += disponiveis;
@@ -157,15 +189,31 @@ public final class BuscaLog {
         }
         // Ultima linha sem '\n' no fim do arquivo
         if (tamanho_linha > 0 && numero < total) {
-            avaliar(linha, tamanho_linha, linha_cortada, numero, estado, padrao, criterio, prazo, resposta);
-            resposta.linhas_varridas++;
+            try {
+                estado = avaliar(linha, tamanho_linha, linha_cortada, numero, estado, padrao, criterio, prazo, resposta);
+                resposta.linhas_varridas++;
+            } catch (Parar parar) {
+                return parar_em(resposta, numero, total, estado, "prazo");
+            }
         }
         resposta.proxima_linha = -1;
         resposta.parou_por = "fim";
+        resposta.estado_final = estado;
         return resposta;
     }
 
-    /** Confere uma linha e devolve o estado (nivel, minuto) que vale para as seguintes. */
+    private static Resposta parar_em(Resposta resposta, int numero, int total, FormatoLog.Estado estado, String motivo) {
+        boolean fim = numero >= total;
+        resposta.proxima_linha = fim ? -1 : numero;
+        resposta.parou_por = fim ? "fim" : motivo;
+        resposta.estado_final = estado;
+        return resposta;
+    }
+
+    /**
+     * Confere uma linha e devolve o estado (nivel, minuto) que vale para as seguintes.
+     * Lanca Parar se o prazo do pedido acabou durante a regex: a linha e refeita no proximo.
+     */
     private static FormatoLog.Estado avaliar(byte[] bytes, int tamanho, boolean cortada, int numero,
                                              FormatoLog.Estado estado_anterior, Pattern padrao,
                                              Criterio criterio, long prazo, Resposta resposta) {
@@ -176,12 +224,18 @@ public final class BuscaLog {
         String texto = new String(bytes, 0, fim, StandardCharsets.UTF_8);
         FormatoLog.Estado cabecalho = FormatoLog.ler_cabecalho(texto);
         FormatoLog.Estado estado = cabecalho != null ? cabecalho : estado_anterior;
-
-        try {
-            if (!confere(texto, estado, padrao, criterio, prazo)) {
-                return estado;
-            }
-        } catch (PrazoEsgotado erro) {
+        if (padrao == null && cabecalho == null) {
+            return estado;
+        }
+        int resultado = conferir_com_prazo(texto, estado, padrao, criterio, prazo);
+        if (resultado == PRAZO_DO_PEDIDO) {
+            throw new Parar();
+        }
+        if (resultado == IGNORADA) {
+            resposta.linhas_ignoradas++;
+            return estado;
+        }
+        if (resultado == NAO) {
             return estado;
         }
         String exibido = texto.length() > TAMANHO_TEXTO_RESULTADO
@@ -189,6 +243,31 @@ public final class BuscaLog {
                 : (cortada ? texto + IndiceLinhas.MARCA_CORTE : texto);
         resposta.resultados.add(new Resultado(numero, exibido, estado.nivel));
         return estado;
+    }
+
+    static final int SIM = 1;
+    static final int NAO = 0;
+    /** A regex passou do prazo por linha ou estourou a pilha: a linha fica de fora. */
+    static final int IGNORADA = 2;
+    /** O prazo do pedido acabou durante a linha: refazer a linha no proximo pedido. */
+    static final int PRAZO_DO_PEDIDO = 3;
+
+    /**
+     * confere() com dois prazos: o da linha (1 s) e o do pedido. Usado pela busca e
+     * pela contagem, para as duas tratarem do mesmo jeito a regex lenta.
+     */
+    static int conferir_com_prazo(String texto, FormatoLog.Estado estado, Pattern padrao,
+                                  Criterio criterio, long prazo_pedido) {
+        long inicio = System.nanoTime();
+        long prazo_linha = Math.min(prazo_pedido, inicio + PRAZO_POR_LINHA_NS);
+        try {
+            return confere(texto, estado, padrao, criterio, prazo_linha) ? SIM : NAO;
+        } catch (PrazoEsgotado erro) {
+            // Prazo do pedido: so conta como dele se a linha nao chegou a usar o 1 s inteiro
+            return prazo_linha == prazo_pedido && prazo_pedido - inicio < PRAZO_POR_LINHA_NS ? PRAZO_DO_PEDIDO : IGNORADA;
+        } catch (StackOverflowError erro) {
+            return IGNORADA;
+        }
     }
 
     /**

@@ -11,12 +11,19 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
@@ -29,10 +36,15 @@ import java.util.zip.ZipOutputStream;
  *   GET arquivos                    arquivos de log da pasta do servidor
  *   GET info?arquivo=               tamanho e total de linhas
  *   GET linhas?arquivo=&inicio=&quantidade=
- *   GET busca?arquivo=&termo=&regex=&maiusculas=&niveis=&de=&ate=&inicio=&limite=
+ *   GET busca?arquivo=&termo=&regex=&maiusculas=&niveis=&de=&ate=&inicio=&limite=&estado_nivel=&estado_minuto=
  *   GET resumo?arquivo=             ERROR e WARN por horario e agrupados
  *   GET contagem?arquivo=&termo=&regex=&maiusculas=&niveis=&de=&ate=
- *   GET download?arquivo=&zip=1
+ *   GET preparar_download?arquivo=&zip=1   token de uso unico, valido por 60 s
+ *   GET download?token=
+ *
+ * Toda rota, menos download, exige o cabecalho X-Log-Viewer: 1, que so o fetch da widget
+ * manda: uma imagem ou link plantado em outra pagina (requisicao forjada com o cookie do
+ * admin) nao consegue. O download e aberto por link, entao exige o token.
  *
  * Sem sessao: 401; sem papel admin: 403. Nos dois casos a resposta e so o codigo do erro.
  */
@@ -46,11 +58,55 @@ public class ApiServlet extends HttpServlet {
     private static final long PRAZO_RESUMO_MS = 15000;
     private static final long PRAZO_CONTAGEM_MS = 10000;
     private static final Set<String> NIVEIS_VALIDOS = Set.of("ERROR", "WARN", "INFO", "DEBUG", "TRACE");
+    static final String CABECALHO_WIDGET = "X-Log-Viewer";
+    private static final long VALIDADE_TOKEN_MS = 60_000L;
+    /** A mesma leitura do mesmo usuario e arquivo vai para a auditoria no maximo uma vez nesse tempo. */
+    private static final long JANELA_AUDITORIA_MS = 30L * 60 * 1000;
+    private static final SecureRandom ALEATORIO = new SecureRandom();
+
+    /** Download autorizado: arquivo, formato e de quem, ate a validade. */
+    private static final class TokenDownload {
+        final String arquivo;
+        final boolean zip;
+        final String login;
+        final long validade;
+
+        TokenDownload(String arquivo, boolean zip, String login, long validade) {
+            this.arquivo = arquivo;
+            this.zip = zip;
+            this.login = login;
+            this.validade = validade;
+        }
+    }
+
+    private static final Map<String, TokenDownload> TOKENS = new LinkedHashMap<String, TokenDownload>(16, 0.75f, false) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, TokenDownload> mais_antigo) {
+            return size() > 200;
+        }
+    };
+
+    private static final Map<String, Long> AUDITADOS = new LinkedHashMap<String, Long>(64, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Long> mais_antigo) {
+            return size() > 2000;
+        }
+    };
 
     @Override
     protected void doGet(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
         resposta.setHeader("Cache-Control", "no-store");
         resposta.setHeader("X-Content-Type-Options", "nosniff");
+
+        String rota = requisicao.getPathInfo() == null ? "" : requisicao.getPathInfo();
+        if (!"/download".equals(rota) && !"1".equals(requisicao.getHeader(CABECALHO_WIDGET))) {
+            erro_json(resposta, HttpServletResponse.SC_FORBIDDEN, "requisicao_invalida");
+            return;
+        }
 
         AutenticacaoFluig.Resultado usuario;
         try {
@@ -69,7 +125,6 @@ public class ApiServlet extends HttpServlet {
             return;
         }
 
-        String rota = requisicao.getPathInfo() == null ? "" : requisicao.getPathInfo();
         try {
             switch (rota) {
                 case "/sessao":
@@ -82,16 +137,19 @@ public class ApiServlet extends HttpServlet {
                     rota_info(requisicao, resposta, usuario);
                     break;
                 case "/linhas":
-                    rota_linhas(requisicao, resposta);
+                    rota_linhas(requisicao, resposta, usuario);
                     break;
                 case "/busca":
-                    rota_busca(requisicao, resposta);
+                    rota_busca(requisicao, resposta, usuario);
                     break;
                 case "/resumo":
-                    rota_resumo(requisicao, resposta);
+                    rota_resumo(requisicao, resposta, usuario);
                     break;
                 case "/contagem":
-                    rota_contagem(requisicao, resposta);
+                    rota_contagem(requisicao, resposta, usuario);
+                    break;
+                case "/preparar_download":
+                    rota_preparar_download(requisicao, resposta, usuario);
                     break;
                 case "/download":
                     rota_download(requisicao, resposta, usuario);
@@ -103,7 +161,7 @@ public class ApiServlet extends HttpServlet {
             erro_json(resposta, HttpServletResponse.SC_BAD_REQUEST, erro.codigo, erro.getMessage());
         } catch (BuscaLog.RegexInvalida erro) {
             erro_json(resposta, HttpServletResponse.SC_BAD_REQUEST, "regex_invalida", erro.getMessage());
-        } catch (Exception erro) {
+        } catch (Exception | StackOverflowError erro) {
             LOG.log(Level.SEVERE, "log_viewer: falha na rota " + rota, erro);
             if (!resposta.isCommitted()) {
                 // Usuario ja confirmado como admin: o tipo do erro ajuda a diagnosticar
@@ -128,20 +186,20 @@ public class ApiServlet extends HttpServlet {
 
     private void rota_info(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
-        IndiceLinhas indice = IndiceLinhas.de(arquivo);
+        IndiceLinhas.Retrato retrato = IndiceLinhas.de(arquivo).retrato(0);
         JsonObject corpo = new JsonObject();
         corpo.addProperty("arquivo", arquivo.getFileName().toString());
-        corpo.addProperty("bytes", indice.tamanho());
-        corpo.addProperty("total_linhas", indice.total_linhas());
+        corpo.addProperty("bytes", retrato.tamanho);
+        corpo.addProperty("total_linhas", retrato.total_linhas);
+        corpo.addProperty("geracao", retrato.geracao);
         corpo.addProperty("modificado_em", Files.getLastModifiedTime(arquivo).toInstant().toString());
         enviar_json(resposta, corpo);
-        if ("1".equals(requisicao.getParameter("abrindo"))) {
-            LOG.info("log_viewer: " + usuario.login + " abriu " + arquivo.getFileName());
-        }
+        auditar_uma_vez(requisicao, usuario, "leu", arquivo.getFileName().toString(), null);
     }
 
-    private void rota_resumo(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+    private void rota_resumo(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
+        auditar_uma_vez(requisicao, usuario, "resumiu", arquivo.getFileName().toString(), null);
         IndiceLinhas indice = IndiceLinhas.de(arquivo);
         ResumoLog resumo = ResumoLog.de(arquivo);
         boolean completo = resumo.atualizar(indice, PRAZO_RESUMO_MS);
@@ -170,13 +228,16 @@ public class ApiServlet extends HttpServlet {
         enviar_json(resposta, corpo);
     }
 
-    private void rota_linhas(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+    private void rota_linhas(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
+        auditar_uma_vez(requisicao, usuario, "leu", arquivo.getFileName().toString(), null);
         int inicio = inteiro(requisicao, "inicio", 0, 0, Integer.MAX_VALUE);
         int quantidade = inteiro(requisicao, "quantidade", 500, 1, MAXIMO_LINHAS_POR_PEDIDO);
         IndiceLinhas indice = IndiceLinhas.de(arquivo);
         List<String> linhas = indice.ler(inicio, quantidade);
-        FormatoLog.Estado estado = inicio > 0 ? indice.estado_antes_de(inicio, 500) : FormatoLog.Estado.DESCONHECIDO;
+        FormatoLog.Estado estado = inicio > 0
+                ? indice.estado_antes_de(inicio, BuscaLog.LINHAS_ATRAS_DO_CABECALHO)
+                : FormatoLog.Estado.DESCONHECIDO;
 
         JsonArray lista = new JsonArray();
         for (String texto : linhas) {
@@ -197,11 +258,18 @@ public class ApiServlet extends HttpServlet {
         enviar_json(resposta, corpo);
     }
 
-    private void rota_busca(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+    private void rota_busca(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
         BuscaLog.Criterio criterio = criterio_pedido(requisicao);
+        if (criterio.termo.isEmpty() && criterio.niveis.isEmpty() && criterio.minuto_de < 0 && criterio.minuto_ate < 0) {
+            throw new PedidoInvalido("criterio_vazio", "informe um termo, um nivel ou um horario");
+        }
         criterio.linha_inicial = inteiro(requisicao, "inicio", 0, 0, Integer.MAX_VALUE);
         criterio.limite = inteiro(requisicao, "limite", 200, 1, BuscaLog.LIMITE_MAXIMO);
+        criterio.estado_inicial = estado_pedido(requisicao);
+        if (criterio.linha_inicial == 0) {
+            auditar(requisicao, usuario, "buscou em", arquivo.getFileName().toString(), descrever(criterio));
+        }
 
         IndiceLinhas indice = IndiceLinhas.de(arquivo);
         BuscaLog.Resposta resultado = BuscaLog.buscar(arquivo, indice, criterio);
@@ -218,16 +286,21 @@ public class ApiServlet extends HttpServlet {
         corpo.addProperty("proxima_linha", resultado.proxima_linha);
         corpo.addProperty("linhas_varridas", resultado.linhas_varridas);
         corpo.addProperty("parou_por", resultado.parou_por);
+        corpo.addProperty("linhas_ignoradas", resultado.linhas_ignoradas);
+        corpo.addProperty("estado_nivel", resultado.estado_final.nivel);
+        corpo.addProperty("estado_minuto", resultado.estado_final.minuto);
         corpo.addProperty("total_linhas", indice.total_linhas());
         enviar_json(resposta, corpo);
     }
 
-    private void rota_contagem(HttpServletRequest requisicao, HttpServletResponse resposta) throws IOException {
+    private void rota_contagem(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
         BuscaLog.Criterio criterio = criterio_pedido(requisicao);
         if (criterio.termo.isEmpty() && criterio.niveis.isEmpty()) {
             throw new PedidoInvalido("criterio_vazio", "informe um termo ou um nivel");
         }
+        // Um rastreio passa por dezenas de arquivos: uma linha de auditoria por criterio
+        auditar_uma_vez(requisicao, usuario, "rastreou", "server.log*", descrever(criterio));
         ContagemLog contagem = ContagemLog.de(arquivo, criterio);
         boolean completo = contagem.atualizar(PRAZO_CONTAGEM_MS);
 
@@ -245,30 +318,134 @@ public class ApiServlet extends HttpServlet {
         enviar_json(resposta, corpo);
     }
 
-    private void rota_download(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
+    private void rota_preparar_download(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
         Path arquivo = arquivo_pedido(requisicao);
-        String nome = arquivo.getFileName().toString();
+        byte[] bytes = new byte[24];
+        ALEATORIO.nextBytes(bytes);
+        StringBuilder token = new StringBuilder();
+        for (byte valor : bytes) {
+            token.append(String.format("%02x", valor));
+        }
         boolean zip = "1".equals(requisicao.getParameter("zip"));
-        LOG.info("log_viewer: " + usuario.login + " baixou " + nome + (zip ? " (zip)" : ""));
+        synchronized (TOKENS) {
+            TOKENS.put(token.toString(), new TokenDownload(arquivo.getFileName().toString(), zip, usuario.login,
+                    System.currentTimeMillis() + VALIDADE_TOKEN_MS));
+        }
+        JsonObject corpo = new JsonObject();
+        corpo.addProperty("token", token.toString());
+        enviar_json(resposta, corpo);
+    }
 
-        // O nome ja passou pelo padrao de PastaLog: so letras, numeros, ponto, hifen e sublinhado
-        if (zip) {
-            resposta.setContentType("application/zip");
-            resposta.setHeader("Content-Disposition", "attachment; filename=\"" + nome + ".zip\"");
-            try (ZipOutputStream saida_zip = new ZipOutputStream(resposta.getOutputStream());
-                 InputStream entrada = Files.newInputStream(arquivo)) {
-                saida_zip.putNextEntry(new ZipEntry(nome));
-                entrada.transferTo(saida_zip);
-                saida_zip.closeEntry();
-            }
+    private void rota_download(HttpServletRequest requisicao, HttpServletResponse resposta, AutenticacaoFluig.Resultado usuario) throws IOException {
+        String token = requisicao.getParameter("token");
+        TokenDownload pedido;
+        synchronized (TOKENS) {
+            pedido = token == null ? null : TOKENS.remove(token);
+        }
+        if (pedido == null || pedido.validade < System.currentTimeMillis() || !pedido.login.equals(usuario.login)) {
+            erro_json(resposta, HttpServletResponse.SC_FORBIDDEN, "token_invalido");
             return;
         }
-        resposta.setContentType("text/plain; charset=UTF-8");
-        resposta.setHeader("Content-Disposition", "attachment; filename=\"" + nome + "\"");
-        resposta.setContentLengthLong(Files.size(arquivo));
-        try (InputStream entrada = Files.newInputStream(arquivo); OutputStream saida = resposta.getOutputStream()) {
-            entrada.transferTo(saida);
+        Path arquivo = PastaLog.do_servidor().resolver(pedido.arquivo);
+        if (arquivo == null) {
+            throw new PedidoInvalido("arquivo_invalido", "arquivo inexistente ou nao permitido");
         }
+        String nome = arquivo.getFileName().toString();
+        auditar(requisicao, usuario, "baixou", nome, pedido.zip ? "zip" : null);
+
+        // O arquivo e aberto antes de a resposta comecar: se ele sumiu, sai um erro, nao um zip vazio.
+        // O server.log do dia cresce durante a copia: vai so o tamanho do momento da abertura.
+        try (FileChannel canal = FileChannel.open(arquivo, StandardOpenOption.READ)) {
+            long tamanho = canal.size();
+            InputStream entrada = Channels.newInputStream(canal);
+            // O nome ja passou pelo padrao de PastaLog: so letras, numeros, ponto, hifen e sublinhado
+            if (pedido.zip) {
+                resposta.setContentType("application/zip");
+                resposta.setHeader("Content-Disposition", "attachment; filename=\"" + nome + ".zip\"");
+                try (ZipOutputStream saida_zip = new ZipOutputStream(resposta.getOutputStream())) {
+                    saida_zip.putNextEntry(new ZipEntry(nome));
+                    copiar(entrada, saida_zip, tamanho);
+                    saida_zip.closeEntry();
+                }
+                return;
+            }
+            resposta.setContentType("text/plain; charset=UTF-8");
+            resposta.setHeader("Content-Disposition", "attachment; filename=\"" + nome + "\"");
+            resposta.setContentLengthLong(tamanho);
+            try (OutputStream saida = resposta.getOutputStream()) {
+                copiar(entrada, saida, tamanho);
+            }
+        }
+    }
+
+    private static void copiar(InputStream entrada, OutputStream saida, long quantidade) throws IOException {
+        byte[] bloco = new byte[64 * 1024];
+        long restante = quantidade;
+        while (restante > 0) {
+            int lidos = entrada.read(bloco, 0, (int) Math.min(bloco.length, restante));
+            if (lidos < 0) {
+                break;
+            }
+            saida.write(bloco, 0, lidos);
+            restante -= lidos;
+        }
+    }
+
+    // ---- auditoria ----
+
+    /** Registra no server.log quem fez o que, com o IP. Texto do usuario vai limpo (sem quebra de linha). */
+    private static void auditar(HttpServletRequest requisicao, AutenticacaoFluig.Resultado usuario,
+                                String acao, String arquivo, String detalhe) {
+        StringBuilder linha = new StringBuilder("log_viewer: ")
+                .append(limpar(usuario.login))
+                .append(usuario.codigo_usuario != null && !usuario.codigo_usuario.equals(usuario.login)
+                        ? " (" + limpar(usuario.codigo_usuario) + ")" : "")
+                .append(" de ").append(limpar(requisicao.getRemoteAddr()));
+        String encaminhado = requisicao.getHeader("X-Forwarded-For");
+        if (encaminhado != null && !encaminhado.isEmpty()) {
+            linha.append(" [X-Forwarded-For ").append(limpar(encaminhado)).append(']');
+        }
+        linha.append(' ').append(acao).append(' ').append(arquivo);
+        if (detalhe != null) {
+            linha.append(": ").append(detalhe);
+        }
+        LOG.info(linha.toString());
+    }
+
+    /** Como auditar, mas a mesma combinacao so uma vez por JANELA_AUDITORIA_MS (paginas, repeticoes). */
+    private static void auditar_uma_vez(HttpServletRequest requisicao, AutenticacaoFluig.Resultado usuario,
+                                        String acao, String arquivo, String detalhe) {
+        String chave = usuario.login + '|' + requisicao.getRemoteAddr() + '|' + acao + '|' + arquivo + '|' + detalhe;
+        long agora = System.currentTimeMillis();
+        synchronized (AUDITADOS) {
+            Long ultima = AUDITADOS.get(chave);
+            if (ultima != null && agora - ultima < JANELA_AUDITORIA_MS) {
+                return;
+            }
+            AUDITADOS.put(chave, agora);
+        }
+        auditar(requisicao, usuario, acao, arquivo, detalhe);
+    }
+
+    private static String descrever(BuscaLog.Criterio criterio) {
+        StringBuilder texto = new StringBuilder();
+        texto.append('"').append(limpar(criterio.termo)).append('"');
+        if (criterio.regex) {
+            texto.append(" regex");
+        }
+        if (!criterio.niveis.isEmpty()) {
+            texto.append(' ').append(String.join(",", new TreeSet<>(criterio.niveis)));
+        }
+        return texto.toString();
+    }
+
+    /** Sem caractere de controle (quebra de linha forjaria linhas no log) e no maximo 200 caracteres. */
+    static String limpar(String texto) {
+        if (texto == null) {
+            return "";
+        }
+        String limpo = texto.replaceAll("[\\p{Cntrl}\\u2028\\u2029]", " ");
+        return limpo.length() > 200 ? limpo.substring(0, 200) + "..." : limpo;
     }
 
     // ---- apoio ----
@@ -290,6 +467,18 @@ public class ApiServlet extends HttpServlet {
             throw new PedidoInvalido("arquivo_invalido", "arquivo inexistente ou nao permitido");
         }
         return arquivo;
+    }
+
+    /** Estado (nivel, minuto) devolvido pela busca anterior; null se nao veio. */
+    private static FormatoLog.Estado estado_pedido(HttpServletRequest requisicao) {
+        String minuto = requisicao.getParameter("estado_minuto");
+        if (minuto == null || minuto.isEmpty()) {
+            return null;
+        }
+        int valor = inteiro(requisicao, "estado_minuto", -1, -1, 24 * 60 - 1);
+        String nivel = requisicao.getParameter("estado_nivel");
+        nivel = nivel == null ? null : nivel.trim().toUpperCase(Locale.ROOT);
+        return new FormatoLog.Estado(nivel != null && NIVEIS_VALIDOS.contains(nivel) ? nivel : null, valor);
     }
 
     /** Termo, regex, maiusculas, niveis e horario, iguais na busca e na contagem. */

@@ -122,7 +122,7 @@
     display: inline-block;
     width: 16px;
     height: 16px;
-    border: 1px solid var(--fs-color-neutral-light-30);
+    border: 1px solid var(--fs-color-neutral-mid-40);
     border-radius: 3px;
 }
 
@@ -188,7 +188,9 @@
     user-select: none;
 }
 
+/* Cresce ate o fim da linha: a cor de nivel e a selecao cobrem a largura toda ao rolar para o lado */
 .fluig-style-guide.wcm-log-viewer .lv-texto {
+    flex: 1 0 auto;
     padding: 0 8px;
 }
 
@@ -277,7 +279,17 @@
 .fluig-style-guide.wcm-log-viewer .lv-divisor:hover,
 .fluig-style-guide.wcm-log-viewer .lv-divisor:focus {
     background-color: var(--fs-color-neutral-light-30);
-    outline: none;
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-divisor:focus-visible {
+    outline: 2px solid var(--fs-color-action-focus);
+    outline-offset: 1px;
+}
+
+/* O Style Guide tira o contorno do .btn-link com !important: o foco aparece por sombra */
+.fluig-style-guide.wcm-log-viewer .btn-link:focus-visible {
+    box-shadow: 0 0 0 2px var(--fs-color-action-focus);
+    border-radius: 2px;
 }
 
 /* ---------- Opcoes de nivel na busca ---------- */
@@ -311,13 +323,23 @@
     background-color: var(--fs-color-negative-base);
 }
 
+/* O amarelo fica claro demais sobre o fundo: a borda interna mais escura separa a barra */
 .fluig-style-guide.wcm-log-viewer .lv-serie-aviso {
     background-color: var(--fs-color-warning-dark);
+    box-shadow: inset 0 0 0 1px var(--fs-color-warning-darker);
 }
 
 .fluig-style-guide.wcm-log-viewer .lv-linha-tempo-area {
     position: relative;
     margin: 0 0 10px;
+    container-type: inline-size;
+}
+
+/* 144 barras em tela estreita: sem o espaco entre elas cada barra ainda tem largura */
+@container (max-width: 760px) {
+    .fluig-style-guide.wcm-log-viewer .lv-linha-tempo {
+        gap: 0;
+    }
 }
 
 .fluig-style-guide.wcm-log-viewer .lv-legenda {
@@ -406,9 +428,11 @@
     top: 2px;
 }
 
+/* Embaixo do grafico: em cima cobria a barra apontada */
 .fluig-style-guide.wcm-log-viewer .lv-dica-barra {
     position: absolute;
-    top: 0;
+    top: auto;
+    bottom: 0;
     z-index: 2;
     padding: 2px 6px;
     border-radius: 3px;
@@ -440,11 +464,23 @@
 
 .fluig-style-guide.wcm-log-viewer .lv-coluna-mensagem {
     width: 100%;
+    min-width: 240px;
 }
 
 .fluig-style-guide.wcm-log-viewer .lv-tabela-grupos .btn-link {
     padding: 0;
     height: auto;
+    line-height: 1.4;
+}
+
+/* O label-warning do Style Guide tem texto claro sobre amarelo no tema claro */
+.fluig-style-guide.wcm-log-viewer .lv-tabela-grupos .label-warning {
+    color: var(--fs-color-warning-darker);
+}
+
+.fluig-style-guide.wcm-log-viewer .lv-inicio {
+    margin: 8px 0;
+    color: var(--fs-color-neutral-mid-60);
 }
 
 .fluig-style-guide.wcm-log-viewer .lv-mensagem-grupo {

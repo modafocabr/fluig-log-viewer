@@ -91,6 +91,7 @@ public final class ResumoLog {
     }
 
     private final Path arquivo;
+    private final IdentidadeArquivo identidade = new IdentidadeArquivo();
     private long posicao;
     private int linhas_processadas;
     private final int[] erros = new int[INTERVALOS];
@@ -137,9 +138,9 @@ public final class ResumoLog {
      */
     public synchronized boolean atualizar(IndiceLinhas indice, long prazo_ms) throws IOException {
         indice.atualizar();
-        long tamanho = indice.tamanho();
-        if (tamanho < posicao) {
-            // Arquivo recriado (rotacao): comeca de novo
+        long tamanho = indice.retrato(0).tamanho;
+        if (!identidade.conferir(arquivo) || tamanho < posicao) {
+            // Arquivo trocado (rotacao) ou recriado: comeca de novo
             zerar();
         }
         long prazo = System.nanoTime() + prazo_ms * 1_000_000L;

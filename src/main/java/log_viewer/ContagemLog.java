@@ -7,10 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
@@ -31,8 +29,6 @@ public final class ContagemLog {
     private static final int TAMANHO_CACHE = 128;
     private static final int TAMANHO_BLOCO = 1 << 20;
     private static final int BYTES_MAXIMOS_LINHA = 64 * 1024;
-    /** Uma linha cuja regex passa disso e ignorada (e contada em linhas_ignoradas). */
-    private static final long PRAZO_POR_LINHA_NS = 1_000_000_000L;
 
     private static final Map<String, ContagemLog> CACHE = new LinkedHashMap<String, ContagemLog>(16, 0.75f, true) {
         @Override
@@ -45,7 +41,7 @@ public final class ContagemLog {
     private final BuscaLog.Criterio criterio;
     private final Pattern padrao;
 
-    private Object identidade;
+    private final IdentidadeArquivo identidade = new IdentidadeArquivo();
     private long posicao;
     private long tamanho_visto;
     private int linhas;
@@ -106,12 +102,10 @@ public final class ContagemLog {
      * encolheu ou foi trocado por outro (rotacao), recomeca do zero.
      */
     public synchronized boolean atualizar(long prazo_ms) throws IOException {
-        BasicFileAttributes atributos = Files.readAttributes(arquivo, BasicFileAttributes.class);
-        long tamanho = atributos.size();
-        Object chave_arquivo = atributos.fileKey();
-        if (tamanho < posicao || !Objects.equals(chave_arquivo, identidade)) {
+        boolean mesmo_arquivo = identidade.conferir(arquivo);
+        long tamanho = Files.size(arquivo);
+        if (!mesmo_arquivo || tamanho < posicao) {
             zerar();
-            identidade = chave_arquivo;
         }
         tamanho_visto = tamanho;
         long prazo = System.nanoTime() + prazo_ms * 1_000_000L;
@@ -141,11 +135,14 @@ public final class ContagemLog {
                         }
                         continue;
                     }
-                    processar(linha, tamanho_linha, cortada);
+                    if (!processar(linha, tamanho_linha, cortada, prazo)) {
+                        // Prazo do pedido acabou nesta linha: ela e refeita no proximo
+                        return false;
+                    }
                     tamanho_linha = 0;
                     cortada = false;
                     posicao = lido + i + 1;
-                    if ((linhas & 0x3FF) == 0 && System.nanoTime() > prazo) {
+                    if (System.nanoTime() > prazo) {
                         return false;
                     }
                 }
@@ -155,29 +152,29 @@ public final class ContagemLog {
         return true;
     }
 
-    private void processar(byte[] bytes, int tamanho, boolean cortada) {
+    /** Conta uma linha. Devolve false, sem mudar nada, se o prazo do pedido acabou nela. */
+    private boolean processar(byte[] bytes, int tamanho, boolean cortada, long prazo) {
         int fim = tamanho;
         if (!cortada && fim > 0 && bytes[fim - 1] == '\r') {
             fim--;
         }
         String texto = new String(bytes, 0, fim, StandardCharsets.UTF_8);
         FormatoLog.Estado cabecalho = FormatoLog.ler_cabecalho(texto);
-        if (cabecalho != null) {
-            estado = cabecalho;
+        FormatoLog.Estado estado_linha = cabecalho != null ? cabecalho : estado;
+        int resultado = padrao == null && cabecalho == null
+                ? BuscaLog.NAO
+                : BuscaLog.conferir_com_prazo(texto, estado_linha, padrao, criterio, prazo);
+        if (resultado == BuscaLog.PRAZO_DO_PEDIDO) {
+            return false;
         }
+        estado = estado_linha;
         int numero = linhas++;
-        if (padrao == null && cabecalho == null) {
-            return;
-        }
-        boolean achou;
-        try {
-            achou = BuscaLog.confere(texto, estado, padrao, criterio, System.nanoTime() + PRAZO_POR_LINHA_NS);
-        } catch (BuscaLog.PrazoEsgotado erro) {
+        if (resultado == BuscaLog.IGNORADA) {
             linhas_ignoradas++;
-            return;
+            return true;
         }
-        if (!achou) {
-            return;
+        if (resultado != BuscaLog.SIM) {
+            return true;
         }
         total++;
         if (primeira_linha < 0) {
@@ -186,6 +183,7 @@ public final class ContagemLog {
         }
         ultima_linha = numero;
         ultimo_minuto = estado.minuto;
+        return true;
     }
 
     public synchronized long bytes_processados() {

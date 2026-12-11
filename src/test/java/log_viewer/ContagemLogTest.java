@@ -130,6 +130,21 @@ class ContagemLogTest {
     }
 
     @Test
+    void recomecaQuandoOArquivoETrocadoPorUmMaior() throws Exception {
+        ContagemLog contagem = contar(criterio("Falha"));
+        assertEquals(3, contagem.total());
+        StringBuilder novo = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            novo.append("2026-12-11 00:00:01,000 ERROR [a.Mail] (t4) Falha nova ").append(i).append('\n');
+        }
+        Files.delete(arquivo);
+        Files.write(arquivo, novo.toString().getBytes(StandardCharsets.UTF_8));
+        assertTrue(contagem.atualizar(5000));
+        assertEquals(20, contagem.total());
+        assertEquals(0, contagem.primeira_linha());
+    }
+
+    @Test
     void paraNoPrazoEContinuaDepois() throws Exception {
         StringBuilder grande = new StringBuilder();
         for (int i = 0; i < 50_000; i++) {

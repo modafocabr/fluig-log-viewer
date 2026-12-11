@@ -11,9 +11,38 @@
 
 ### Alterado
 - O filtro de nível, horário e padrão de uma linha ficou num só método, usado pela busca e pela contagem.
+- Busca sem termo traz só as entradas (cabeçalhos) do nível ou horário, igual à contagem; busca sem termo, nível e horário mostra um aviso em vez de listar o arquivo inteiro.
+- A caixa DEBUG também traz TRACE.
+- Mensagens de erro pelo código: arquivo indisponível, pedido recusado e erro interno do servidor, cada uma com texto próprio. O aviso vermelho some na próxima chamada que dá certo.
+- Marcadores do `server.log` atual ficam presos ao dia (o arquivo troca de nome a meia-noite).
+- Atalhos funcionam com Caps Lock; N e Shift+N decididos pelo Shift.
+- Textos: "Ocorrências" no lugar de "Vezes", plurais com uma ocorrência, campos de horário sem "(HH:mm)", nomes das cores no leitor de tela, ajustes no inglês.
 
 ### Corrigido
+- Rotação para um arquivo maior que o anterior: o índice de linhas, o resumo e a contagem só percebiam a troca quando o arquivo novo era menor. Agora conferem também a identidade do arquivo (`fileKey` e começo do conteúdo).
+- A contagem conferia o prazo a cada 1024 linhas: uma regex lenta passava muito do prazo. Agora confere a cada linha, como a busca.
+- A busca pulava sem aviso a linha em que o prazo da chamada acabava. Agora a linha é refeita na chamada seguinte, e só a linha que passa de 1 segundo sozinha é ignorada (e contada).
+- Pilha com mais de 500 linhas perdia o nível na continuação da busca: o nível e o minuto passam de uma chamada para a outra.
+- O cache da checagem de admin guardava o resultado mesmo quando a consulta ao `colleague` falhava.
+- Total de linhas e posição lidos juntos (outra requisição podia refazer o índice no meio).
+- Download do arquivo que cresce: o `Content-Length` e a cópia usam o mesmo tamanho. Arquivo que sumiu dá erro em vez de zip vazio.
+- Acompanhar o `server.log` na virada do dia reabre o arquivo novo e continua acompanhando.
+- O total de linhas cresce com qualquer resposta (páginas, busca, resumo) e ao abrir um dia numa linha além do total conhecido.
+- Atualizar a lista de arquivos não reabre o arquivo aberto, a não ser que ele tenha sumido ou virado.
+- Proteção contra travamento por regex de destaque disparava com duas abas abertas ao mesmo tempo.
+- A marcação da busca no navegador agora tem limite de tamanho e de tempo, como os destaques.
+- Divisor arrastável não soltava com o ponteiro fora da janela.
+- Clique num resultado devolve o foco ao log (os atalhos voltam a funcionar).
+- Visual: selo WARN legível no tema claro, barra de aviso com borda, dica do gráfico embaixo (não cobre a barra), eixo dos dias sem rótulos encavalados, linha do tempo em tela estreita, foco visível no divisor e nos links das tabelas.
 - Mensagem de regex inválida com pontuação dobrada ("inválida.:").
+- "Carregando" aparece antes de a tela abrir.
+- Build: a pasta montada do `.war` é apagada a cada build (o `.js` e o `.css` antigos podiam entrar no pacote).
+
+### Segurança
+- Toda rota exige o cabeçalho `X-Log-Viewer: 1` (contra link ou imagem forjada em outra página). Download por token de uso único.
+- Auditoria de leitura, resumo, busca, rastreio e download, com usuário e IP, sem quebra de linha no texto gravado.
+- Workflow do GitHub com permissão só de leitura; só o job de release escreve.
+- Textos nos atributos do `view.ftl` escapados com `?html`.
 
 ## [0.3.0] - 2026-12-10
 

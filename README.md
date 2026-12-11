@@ -55,14 +55,15 @@ O log do servidor tem informação sensível (URLs internas, consultas, dados de
    - `GET /api/public/2.0/users/getCurrent` diz quem está logado;
    - `POST /api/public/ecm/dataset/datasets` lê o `adminUser` desse usuário no dataset `colleague`.
 
-   O resultado fica em cache por 60 segundos, pela assinatura SHA-256 do cookie (o cookie em si não é guardado).
+   O resultado fica em cache pela assinatura SHA-256 do cookie (o cookie em si não é guardado): 30 segundos quando o `colleague` respondeu, 5 segundos para sessão inválida e nada quando a consulta ao `colleague` falhou (a próxima chamada tenta de novo).
 2. **Só usuário com o papel `admin` vê o log.** Sem sessão válida, a resposta é HTTP 401. Usuário que não é administrador recebe HTTP 403. Em nenhum dos dois casos vai dado de log ou do servidor na resposta.
 3. **Nome de arquivo conferido**: só nomes de log (`.log`, `.csv`, com data opcional), resolvidos dentro da pasta de log do servidor, sem link simbólico e sem `..`.
-4. **Busca protegida**: regex com prazo (uma expressão catastrófica não prende o servidor), no máximo 1000 resultados por chamada e 8 segundos por varredura. O rastreio lê um arquivo por vez, com 10 segundos por chamada, e uma linha cuja regex passe de 1 segundo é ignorada (e informada).
-5. **Auditoria**: abrir e baixar um arquivo grava no `server.log` quem foi, com a categoria `log_viewer`.
-6. O `Host` da requisição não é usado para montar URL e o cookie não é gravado em log nem devolvido.
-7. Respostas com `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`.
-8. Na tela, todo conteúdo vindo do servidor é escrito com `textContent` (sem `innerHTML`). Regex de destaque lenta é desligada sozinha, e se uma abertura travar, a seguinte volta sem as regras com regex.
+4. **Contra link forjado**: toda rota exige o cabeçalho `X-Log-Viewer: 1`, que só o `fetch` da própria tela manda. Uma imagem ou link em outra página, que o navegador abriria com o cookie do admin, recebe 403. O download, que abre por link, usa um token de uso único pedido antes pela tela (`preparar_download`), preso ao arquivo e ao usuário, válido por 60 segundos.
+5. **Busca protegida**: regex com prazo (uma expressão catastrófica não prende o servidor), no máximo 1000 resultados por chamada e 8 segundos por varredura. A busca e o rastreio conferem o prazo a cada linha: uma linha cuja regex passe de 1 segundo é ignorada e o total de ignoradas aparece na tela. Varreduras de arquivo grande (acima de 16 MB) ficam limitadas a duas ao mesmo tempo.
+6. **Auditoria**: grava no `server.log`, com a categoria `log_viewer`, o login, o código do usuário e o IP (e o `X-Forwarded-For`, se vier) de quem leu cada arquivo, resumiu, buscou (com o termo), rastreou e baixou. Leituras e rastreios repetidos entram uma vez a cada 30 minutos. O termo vai sem quebras de linha e cortado em 200 caracteres, para não forjar linhas no log.
+7. O `Host` da requisição não é usado para montar URL e o cookie não é gravado em log nem devolvido.
+8. Respostas com `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`.
+9. Na tela, todo conteúdo vindo do servidor é escrito com `textContent` (sem `innerHTML`). Regex de destaque lenta é desligada sozinha, e se uma abertura travar, a seguinte volta sem as regras com regex.
 
 ### Servidor com várias empresas
 
@@ -90,6 +91,8 @@ mvn clean package
 
 Roda os testes e gera `target/wcm_log_viewer.war`.
 
+Com a pasta do projeto num serviço de sincronização (OneDrive, Dropbox), o `clean` pode falhar porque a pasta `target` fica presa. O `mvn package` sozinho também serve: o pom apaga a pasta montada do `.war` e recopia os recursos a cada build, para nenhum arquivo velho entrar no pacote.
+
 O `.war` não sai do export do Fluig Studio porque o projeto tem código Java. O Maven monta o pacote no mesmo formato do Studio (`WEB-INF/classes` com `application.info`, `.ftl` e `.properties`; `resources/` na raiz) e acrescenta as classes Java e o `gson`.
 
 ## Instalar
@@ -99,20 +102,23 @@ O `.war` não sai do export do Fluig Studio porque o projeto tem código Java. O
 3. Criar uma página (de preferência visível só para administradores) e adicionar a widget **Log Viewer**, categoria **Administração**.
 4. Publicar a página e abrir logado como administrador.
 
+Ao atualizar para uma versão nova, recarregar a página com Ctrl+F5: o navegador pode manter o `.js` e o `.css` antigos em cache.
+
 ## API
 
-Tudo sob `/wcm_log_viewer/api/`, só `GET`, sempre com a checagem de sessão e admin:
+Tudo sob `/wcm_log_viewer/api/`, só `GET`, sempre com a checagem de sessão e admin. Toda rota menos `download` exige o cabeçalho `X-Log-Viewer: 1`.
 
 | Rota | Parâmetros | Devolve |
 | --- | --- | --- |
 | `sessao` | | login do usuário |
 | `arquivos` | | arquivos da pasta de log (nome, tipo, data, dia do conteúdo, tamanho) |
-| `info` | `arquivo` | total de linhas e tamanho |
+| `info` | `arquivo` | total de linhas, tamanho e `geracao` (muda quando o arquivo é trocado na rotação) |
 | `linhas` | `arquivo`, `inicio`, `quantidade` (até 2000) | linhas com nível |
-| `busca` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate`, `inicio`, `limite` | resultados e onde continuar |
+| `busca` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate`, `inicio`, `limite`, `estado_nivel`, `estado_minuto` | resultados, onde continuar e o nível e o minuto da entrada em que parou (repassar na continuação). Sem termo, só as entradas (cabeçalhos) |
 | `resumo` | `arquivo` | ERROR/WARN por intervalo e mensagens agrupadas (`completo: false` enquanto ainda analisa; chamar de novo) |
 | `contagem` | `arquivo`, `termo`, `regex`, `maiusculas`, `niveis`, `de`, `ate` | total, primeira e última ocorrência (`completo: false` enquanto ainda conta; chamar de novo) |
-| `download` | `arquivo`, `zip` | o arquivo |
+| `preparar_download` | `arquivo`, `zip` | token de uso único, válido por 60 s |
+| `download` | `token` | o arquivo (o tamanho do momento da abertura) |
 
 ## Estrutura
 

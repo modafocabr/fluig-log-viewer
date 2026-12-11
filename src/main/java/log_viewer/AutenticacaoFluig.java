@@ -16,8 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -107,6 +107,8 @@ public final class AutenticacaoFluig {
     public static final class Resultado {
         public boolean autenticado;
         public boolean admin;
+        /** false quando a consulta de admin falhou (rede, dataset): a resposta nao vai para o cache. */
+        public boolean admin_conclusivo;
         public String login;
         public String codigo_usuario;
         public String empresa;
@@ -115,11 +117,34 @@ public final class AutenticacaoFluig {
         public List<String> tentativas = new ArrayList<>();
     }
 
-    /** Resultado guardado por 60 s, pela impressao (SHA-256) do cookie, nunca pelo cookie. */
-    private static final long VALIDADE_CACHE_MS = 60_000L;
+    /**
+     * Resultado guardado pela impressao (SHA-256) do cookie, nunca pelo cookie: 30 s para
+     * sessao conferida (logout ou papel retirado valem em ate 30 s) e 5 s para "sem sessao"
+     * (cookie invalido repetido nao gera uma chamada ao Fluig a cada pedido).
+     */
+    private static final long VALIDADE_CACHE_MS = 30_000L;
+    private static final long VALIDADE_SEM_SESSAO_MS = 5_000L;
     private static final int MAXIMO_CACHE = 500;
-    private static final Map<String, Resultado> CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, Long> VALIDADES = new ConcurrentHashMap<>();
+
+    private static final class Guardado {
+        final Resultado resultado;
+        final long validade;
+
+        Guardado(Resultado resultado, long validade) {
+            this.resultado = resultado;
+            this.validade = validade;
+        }
+    }
+
+    /** Cheio, sai o mais antigo (e nao o cache inteiro, que obrigaria todos a conferir de novo). */
+    private static final Map<String, Guardado> CACHE = new LinkedHashMap<String, Guardado>(64, 0.75f, true) {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Guardado> mais_antigo) {
+            return size() > MAXIMO_CACHE;
+        }
+    };
 
     public static Resultado verificar(HttpServletRequest requisicao) {
         String cookies = requisicao.getHeader("Cookie");
@@ -129,19 +154,24 @@ public final class AutenticacaoFluig {
             return resultado;
         }
         String chave = impressao(cookies);
-        Long validade = VALIDADES.get(chave);
-        Resultado guardado = CACHE.get(chave);
-        if (validade != null && guardado != null && validade > System.currentTimeMillis()) {
-            return guardado;
+        long agora = System.currentTimeMillis();
+        synchronized (CACHE) {
+            Guardado guardado = CACHE.get(chave);
+            if (guardado != null && guardado.validade > agora) {
+                return guardado.resultado;
+            }
         }
         Resultado resultado = verificar_no_fluig(requisicao, cookies);
-        if (resultado.autenticado) {
-            if (CACHE.size() >= MAXIMO_CACHE) {
-                CACHE.clear();
-                VALIDADES.clear();
+        long validade = 0;
+        if (!resultado.autenticado) {
+            validade = VALIDADE_SEM_SESSAO_MS;
+        } else if (resultado.admin_conclusivo) {
+            validade = VALIDADE_CACHE_MS;
+        }
+        if (validade > 0) {
+            synchronized (CACHE) {
+                CACHE.put(chave, new Guardado(resultado, System.currentTimeMillis() + validade));
             }
-            CACHE.put(chave, resultado);
-            VALIDADES.put(chave, System.currentTimeMillis() + VALIDADE_CACHE_MS);
         }
         return resultado;
     }
@@ -257,6 +287,7 @@ public final class AutenticacaoFluig {
                 }
                 String admin_usuario = texto(linhas.get(0).getAsJsonObject(), "adminUser");
                 resultado.tentativas.add("colleague por " + campo + ": adminUser=" + admin_usuario);
+                resultado.admin_conclusivo = true;
                 return "true".equalsIgnoreCase(admin_usuario);
             } catch (Exception erro) {
                 resultado.tentativas.add("colleague por " + campo + ": " + erro.getClass().getSimpleName() + " " + mensagem(erro));

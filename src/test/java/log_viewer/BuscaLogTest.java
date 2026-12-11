@@ -83,10 +83,18 @@ class BuscaLogTest {
     }
 
     @Test
-    void nivel_vale_para_a_pilha_inteira() throws Exception {
+    void sem_termo_so_entradas_do_nivel() throws Exception {
         BuscaLog.Criterio criterio = new BuscaLog.Criterio();
         criterio.niveis = Set.of("ERROR");
-        assertEquals(List.of(1, 2, 3), linhas(criterio));
+        assertEquals(List.of(1), linhas(criterio));
+    }
+
+    @Test
+    void nivel_com_termo_vale_para_a_pilha_inteira() throws Exception {
+        BuscaLog.Criterio criterio = new BuscaLog.Criterio();
+        criterio.niveis = Set.of("ERROR");
+        criterio.termo = "banco";
+        assertEquals(List.of(2), linhas(criterio));
     }
 
     @Test
@@ -101,7 +109,7 @@ class BuscaLogTest {
         BuscaLog.Criterio criterio = new BuscaLog.Criterio();
         criterio.minuto_de = FormatoLog.minuto_de_texto("10:05");
         criterio.minuto_ate = FormatoLog.minuto_de_texto("11:30");
-        assertEquals(List.of(1, 2, 3, 4), linhas(criterio));
+        assertEquals(List.of(1, 4), linhas(criterio));
     }
 
     @Test
@@ -126,8 +134,30 @@ class BuscaLogTest {
     void continuacao_no_meio_herda_o_nivel_de_antes() throws Exception {
         BuscaLog.Criterio criterio = new BuscaLog.Criterio();
         criterio.niveis = Set.of("ERROR");
+        criterio.termo = "a.b";
         criterio.linha_inicial = 3;
         assertEquals(List.of(3), linhas(criterio));
+    }
+
+    @Test
+    void estado_vindo_do_pedido_anterior_vale_mais_que_o_calculado() throws Exception {
+        BuscaLog.Criterio criterio = new BuscaLog.Criterio();
+        criterio.niveis = Set.of("ERROR");
+        criterio.termo = "a.b";
+        criterio.linha_inicial = 3;
+        criterio.estado_inicial = new FormatoLog.Estado("INFO", 600);
+        assertEquals(List.of(), linhas(criterio));
+    }
+
+    @Test
+    void devolve_o_estado_para_o_proximo_pedido() throws Exception {
+        BuscaLog.Criterio criterio = new BuscaLog.Criterio();
+        criterio.termo = "banco";
+        criterio.limite = 1;
+        BuscaLog.Resposta resposta = BuscaLog.buscar(arquivo, indice, criterio);
+        assertEquals(3, resposta.proxima_linha);
+        assertEquals("ERROR", resposta.estado_final.nivel);
+        assertEquals(10 * 60 + 5, resposta.estado_final.minuto);
     }
 
     @Test
@@ -150,6 +180,6 @@ class BuscaLogTest {
     void so_filtros_sem_termo() throws Exception {
         BuscaLog.Criterio criterio = new BuscaLog.Criterio();
         assertNull(BuscaLog.compilar(criterio));
-        assertEquals(7, linhas(criterio).size());
+        assertEquals(List.of(0, 1, 4, 5, 6), linhas(criterio));
     }
 }
